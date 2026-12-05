@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/P4suta/Rusterisk/compare/v0.2.0...v0.3.0) - 2026-12-05
+
+### Added
+
+- *(storage)* keep calls available as saved recordings accumulate ([#122](https://github.com/P4suta/Rusterisk/pull/122))
+
 ## [0.2.0](https://github.com/P4suta/Rusterisk/compare/v0.1.0...v0.2.0) - 2026-11-27
 
 ### Calls and upgrades
