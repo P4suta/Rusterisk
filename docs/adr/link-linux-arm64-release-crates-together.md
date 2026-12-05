@@ -7,7 +7,7 @@ status: proposed
 
 ## Context
 
-The recording and history changes exceeded the resident memory budget of the Linux ARM64 server at idle.
+The Linux ARM64 server exceeded its idle memory budget after the storage changes.
 
 ## Decision
 
@@ -17,7 +17,7 @@ Limit the ARM64 compilation container to 4 GiB and turn off swap.
 
 ## Alternatives
 
-The workspace's thin link-time optimization exceeded the idle memory budget.
+Thin link-time optimization exceeded the idle memory budget.
 Optimizing the server crate for size exceeded the CPU limit at 64 connections.
 A single Cargo job exhausted the 2 GiB container while linking the server.
 
@@ -28,10 +28,10 @@ Revisit the setting if the package exceeds its build deadline or a runtime limit
 
 ## Confirmation
 
-The candidate and `v0.2.0` each ran [five trials per load](../reference-comparisons.md#compare-server-load) at 0, 2, 16, and 64 connections.
+On CPUs 0 and 1, each build ran [five trials per load](../reference-comparisons.md#compare-server-load) at 0, 2, 16, and 64 connections.
 All four loads met the CPU, memory, and first-audio limits.
-The ARM64 package compiled in 230 seconds with two Cargo jobs.
+The ARM64 package compiled in 266 seconds with two Cargo jobs.
 
-At 64 connections, median resident memory during calls fell from 17,072 to 16,672 KiB.
-After hangup, the median fell from 17,260 to 16,860 KiB.
-Median first audio arrived in 22.972 ms in one direction and 22.975 ms in the other.
+At 64 connections, median resident memory fell from 17,004 to 15,736 KiB during calls and from 17,188 to 15,936 KiB after hangup.
+Median first audio arrived in 22.940 and 42.005 ms across the two directions.
+The `v0.2.0` maxima were 44.859 and 44.862 ms.
