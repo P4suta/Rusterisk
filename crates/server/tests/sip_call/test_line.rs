@@ -7,18 +7,25 @@ use rusterisk_config::Auth;
 use rusterisk_server::ControlError;
 use std::net::SocketAddr;
 
+enum InviteFollowup {
+    Cancel,
+    Acknowledge,
+}
+
 async fn transaction_request(
     phone: &Peer,
     target: SocketAddr,
     number: &str,
-    method: Method,
+    followup: InviteFollowup,
     reply: &Response,
 ) -> Result<(), ControlError> {
     let uri = format!("sip:{number}@{target}");
-    let to = match method {
-        Method::Cancel => format!("<{uri}>"),
-        Method::Ack => reply.to_header().map_err(failure)?.value().to_owned(),
-        _ => return Err(ControlError::Unsupported),
+    let (method, to) = match followup {
+        InviteFollowup::Cancel => (Method::Cancel, format!("<{uri}>")),
+        InviteFollowup::Acknowledge => (
+            Method::Ack,
+            reply.to_header().map_err(failure)?.value().to_owned(),
+        ),
     };
     let packet = format!("{method} {uri} SIP/2.0\r\nVia: {}\r\nFrom: {}\r\nTo: {to}\r\nCall-ID: {}\r\nCSeq: {} {method}\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n",
         reply.top_via_header().map_err(failure)?.value(),
@@ -33,7 +40,7 @@ async fn transaction_request(
     Ok(())
 }
 
-async fn invite(
+pub(super) async fn invite(
     phone: &Peer,
     target: SocketAddr,
     account: &Auth,
@@ -109,7 +116,7 @@ pub(super) async fn unavailable_consultation(
     let failed = final_response(&desk.signal).await?;
     assert_eq!(failed.call_id_header().map_err(failure)?.value(), id);
     assert_eq!(failed.status_code.code(), expected_status);
-    transaction_request(desk, target, number, Method::Ack, &failed).await?;
+    transaction_request(desk, target, number, InviteFollowup::Acknowledge, &failed).await?;
     super::update_direction(
         &desk.signal,
         target,
@@ -138,7 +145,7 @@ pub(super) async fn cancel(
         let progress = response(&gateway.signal).await?;
         assert!(progress.status_code.code() < 200);
         assert_eq!(progress.call_id_header().map_err(failure)?.value(), call_id);
-        transaction_request(gateway, target, number, Method::Cancel, &progress).await?;
+        transaction_request(gateway, target, number, InviteFollowup::Cancel, &progress).await?;
         let mut statuses = Vec::new();
         for _ in 0..2 {
             let end = final_response(&gateway.signal).await?;
@@ -150,7 +157,8 @@ pub(super) async fn cancel(
                 .map_err(failure)?
                 .method;
             if method == Method::Invite {
-                transaction_request(gateway, target, number, Method::Ack, &end).await?;
+                transaction_request(gateway, target, number, InviteFollowup::Acknowledge, &end)
+                    .await?;
             }
             statuses.push((end.status_code.code(), method));
         }

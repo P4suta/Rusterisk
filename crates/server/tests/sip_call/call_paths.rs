@@ -15,6 +15,8 @@ use std::{
 
 use rusterisk_server::ControlError;
 
+#[path = "crossed_answers.rs"]
+mod crossed_answers;
 #[path = "number_cutover.rs"]
 mod number_cutover;
 

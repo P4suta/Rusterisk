@@ -19,7 +19,7 @@ use std::{
     path::Path,
 };
 
-async fn dialog_request(
+pub(super) async fn dialog_request(
     phone: &Peer,
     target: SocketAddr,
     answer: &Response,
@@ -75,7 +75,7 @@ async fn a_hangup_waits_for_the_matching_final_response() -> Result<(), ControlE
     Ok(())
 }
 
-async fn bye_response(
+pub(super) async fn bye_response(
     signal: &tokio::net::UdpSocket,
     call_id: &str,
     sequence: u32,
@@ -241,6 +241,7 @@ async fn recover_after_reordered_audio(
 enum NativeTrial {
     Calls(CallPath),
     Cutover,
+    CrossedAnswers,
 }
 
 async fn exercise(
@@ -264,6 +265,7 @@ async fn exercise(
     match trial {
         NativeTrial::Calls(path) => phones.exercise(config, target, path, 603).await?,
         NativeTrial::Cutover => phones.cutover(config, target, directory, &client).await?,
+        NativeTrial::CrossedAnswers => phones.crossed_answers(config, target).await?,
     }
     let channels = client.channels().await.map_err(failure)?;
     if !channels.is_empty() {
@@ -276,6 +278,12 @@ async fn exercise(
 async fn two_registered_phones_exchange_audio_on_the_shipped_extensions() -> Result<(), ControlError>
 {
     native(CallPath::RegisteredExtensions).await
+}
+
+#[tokio::test]
+async fn two_desks_answering_the_same_trunk_call_leave_one_media_peer() -> Result<(), ControlError>
+{
+    run_native(NativeTrial::CrossedAnswers).await
 }
 
 #[tokio::test]
@@ -333,7 +341,8 @@ async fn run(
             fs::read_to_string(source.join("extensions.conf")).map_err(failure)?,
         ),
         NativeTrial::Calls(CallPath::IncomingTrunk | CallPath::OutgoingTrunk)
-        | NativeTrial::Cutover => phones.settings(source)?,
+        | NativeTrial::Cutover
+        | NativeTrial::CrossedAnswers => phones.settings(source)?,
     };
     fs::write(settings.join("extensions.conf"), extensions).map_err(failure)?;
     let address = config
