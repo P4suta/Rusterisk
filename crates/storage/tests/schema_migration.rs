@@ -20,7 +20,64 @@ fn a_standalone_writer_cannot_upgrade_a_running_released_server() -> Result<(), 
         1
     );
     drop(running);
+    drop(Store::open(root.path())?);
     rusterisk_storage::Recorder::create(root.path(), "saved", 8000)?.finish()?;
+    Ok(())
+}
+
+#[test]
+fn standalone_capture_leaves_a_stopped_released_store_for_explicit_upgrade(
+) -> Result<(), StorageError> {
+    let root = tempfile::tempdir()?;
+    let recordings = root.path().join("recordings");
+    std::fs::create_dir(&recordings)?;
+    std::fs::write(recordings.join("saved.wav"), b"published audio")?;
+    std::fs::write(recordings.join("unfinished.partial"), b"pending audio")?;
+    let db = Connection::open(root.path().join("calls.sqlite3"))?;
+    for sql in [
+        include_str!("../src/migrations/create-call-and-recording-tables.sql"),
+        include_str!("../src/migrations/identify-channel-generations.sql"),
+        include_str!("../src/migrations/journal-recording-operations.sql"),
+    ] {
+        db.execute_batch(sql)?;
+    }
+    db.execute_batch("PRAGMA user_version=3; INSERT INTO calls(id,channel,generation,started_at,outcome) VALUES ('desk','desk','1','start','active')")?;
+    assert!(matches!(
+        rusterisk_storage::Recorder::create(root.path(), "saved", 8000),
+        Err(StorageError::Exists)
+    ));
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
+        3
+    );
+    for policy in [
+        rusterisk_api::RecordingIfExists::Fail,
+        rusterisk_api::RecordingIfExists::Overwrite,
+        rusterisk_api::RecordingIfExists::Append,
+    ] {
+        assert!(matches!(
+            rusterisk_storage::Recorder::create_with_policy(root.path(), "available", 8000, policy),
+            Err(StorageError::RecoveryRequired)
+        ));
+    }
+    assert_eq!(
+        db.pragma_query_value(None, "journal_mode", |row| row.get::<_, String>(0))?,
+        "delete"
+    );
+    assert_eq!(
+        db.query_row("SELECT outcome FROM calls WHERE id='desk'", [], |row| {
+            row.get::<_, String>(0)
+        })?,
+        "active"
+    );
+    assert_eq!(
+        std::fs::read(recordings.join("saved.wav"))?,
+        b"published audio"
+    );
+    assert_eq!(
+        std::fs::read(recordings.join("unfinished.partial"))?,
+        b"pending audio"
+    );
     Ok(())
 }
 

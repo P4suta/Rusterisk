@@ -43,7 +43,18 @@ impl RecordingPreparation {
                 return Self::start(&connection, lease, root, name, rate, policy);
             }
         }
-        Store::open(root)?.prepare_recording(name, rate, policy)
+        let store = Store::open_checked(root, |version, directory| {
+            if policy == RecordingIfExists::Fail
+                && directory.join(format!("{name}.wav")).try_exists()?
+            {
+                return Err(StorageError::Exists);
+            }
+            if version != 0 {
+                return Err(StorageError::RecoveryRequired);
+            }
+            Ok(())
+        })?;
+        store.prepare_recording(name, rate, policy)
     }
 
     fn start(

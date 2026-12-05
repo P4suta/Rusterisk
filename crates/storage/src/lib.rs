@@ -36,6 +36,7 @@ pub enum StorageError {
     InvalidState,
     Capacity,
     UnknownSchema,
+    RecoveryRequired,
     InUse,
     Exists,
     NotFound,
@@ -62,6 +63,7 @@ impl std::fmt::Display for StorageError {
             Self::InvalidState => f.write_str("invalid storage transition"),
             Self::Capacity => f.write_str("recording capacity exceeded"),
             Self::UnknownSchema => f.write_str("unsupported database schema"),
+            Self::RecoveryRequired => f.write_str("open the store before starting a recording"),
             Self::InUse => f.write_str("storage directory is already in use"),
             Self::Exists => f.write_str("recording already exists"),
             Self::NotFound => f.write_str("recording not found"),
@@ -82,9 +84,10 @@ impl StorageError {
             {
                 RecordingFailure::DiskFull
             }
-            Self::Database(_) | Self::Migration(_) | Self::UnknownSchema => {
-                RecordingFailure::Database
-            }
+            Self::Database(_)
+            | Self::Migration(_)
+            | Self::UnknownSchema
+            | Self::RecoveryRequired => RecordingFailure::Database,
             Self::Capacity => RecordingFailure::Capacity,
             Self::Exists | Self::InUse | Self::Precondition => RecordingFailure::Conflict,
             Self::InvalidWave | Self::Media(_) => RecordingFailure::InvalidAudio,
@@ -159,11 +162,21 @@ fn recording_lease(root: &Path) -> Result<File, StorageError> {
 
 impl Store {
     pub fn open(root: &Path) -> Result<Self, StorageError> {
+        Self::open_checked(root, |_, _| Ok(()))
+    }
+
+    fn open_checked(
+        root: &Path,
+        check: impl FnOnce(i64, &Path) -> Result<(), StorageError>,
+    ) -> Result<Self, StorageError> {
         std::fs::create_dir_all(root)?;
         let lock = lock_file(&root.join(".rusterisk.lock"), false)?;
         let _recovery = lock_file(&root.join(".rusterisk-recording-recovery.lock"), false)?;
         let (mut connection, version) = schema::connect(&root.join("calls.sqlite3"))?;
         let recordings = root.join("recordings");
+        check(version, &recordings)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
         let new_directory = match std::fs::create_dir(&recordings) {
             Ok(()) => {
                 journal::sync_directory(root)?;

@@ -60,7 +60,8 @@ Get-Content -Raw .\ari-password.txt | .\bin\rusterisk-cli.exe doctor extension i
 
 ## Upgrade or restore a backup
 
-Stop the server and back up the entire `config` directory and the entire directory selected by `--data-dir`.
+Stop the server and all standalone recording writers that share the data directory.
+Back up the entire `config` directory and the entire directory selected by `--data-dir`.
 Keep the SQLite database, recording files, and pending recording stages together.
 Unpack the new package into a fresh directory.
 Copy the backed-up configuration and data into the directory.
@@ -68,8 +69,10 @@ Validate the copied configuration with `--check-config`.
 Start the new server with the copied data.
 Startup recovers active calls and unfinished recording operations before serving requests.
 The first upgrade imports legacy recording stages.
+Upgrade every standalone writer before letting it open the migrated directory.
+Older writers can leave unfinished recordings outside the recovery journal.
 After startup, the server compares published recordings with the catalog in small batches.
-To restore a backup, stop the server and start the matching package with a fresh copy of both backed-up directories.
+To restore a backup, stop the server and all writers, then start the matching server and writers with a fresh copy of both backed-up directories.
 
 ## Verify a candidate
 

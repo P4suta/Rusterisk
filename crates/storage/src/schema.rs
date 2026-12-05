@@ -61,8 +61,6 @@ pub(super) fn connect(path: &std::path::Path) -> Result<(Connection, i64), Stora
         return Err(StorageError::UnknownSchema);
     }
     connection.busy_timeout(std::time::Duration::from_secs(2))?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "FULL")?;
     Ok((connection, version))
 }
 
