@@ -424,6 +424,56 @@ test("actual outgoing and incoming browser calls exchange known audio and save a
 	);
 });
 
+test("direct calls to both browser extensions exchange both tones", async (): Promise<void> => {
+	const processes = new BrowserProcesses();
+	const observations: BrowserProcess[] = [];
+	await usingBrowserCalls(processes, async (): Promise<void> => {
+		const phone = async (
+			name: "Alice" | "Bob",
+			input: string,
+		): Promise<Page> => {
+			const instance = await launchBrowser(
+				name,
+				target(input),
+				processes,
+				observations,
+			);
+			const owned = await context(instance);
+			await owned.grantPermissions(["microphone"]);
+			const page = await owned.newPage();
+			await connect(page, name.toLowerCase());
+			return page;
+		};
+		const alice = await phone("Alice", "RUSTERISK_BROWSER_ALICE_AUDIO");
+		const bob = await phone("Bob", "RUSTERISK_BROWSER_BOB_AUDIO");
+		for (const [caller, callee, number] of [
+			[alice, bob, "102"],
+			[bob, alice, "101"],
+		] as const) {
+			await caller
+				.getByLabel("Destination SIP address")
+				.fill(`sip:${number}@localhost`);
+			await caller.getByRole("button", { name: "Call", exact: true }).click();
+			await callee.getByRole("button", { name: "Answer", exact: true }).click();
+			for (const page of [alice, bob]) {
+				await expect(page.locator("#call-status")).toHaveText("Call answered");
+			}
+			await Promise.all([received(alice, 660, 440), received(bob, 440, 660)]);
+			await caller
+				.getByRole("button", { name: "End call", exact: true })
+				.click();
+			for (const page of [alice, bob]) {
+				await expect(page.locator("#call-status")).toHaveText("No active call");
+				await expect
+					.poll((): Promise<boolean> => captureStopped(page))
+					.toBe(true);
+			}
+		}
+	}).catch(
+		(primary: unknown): Promise<never> => browserFailure(primary, observations),
+	);
+});
+
 test("cancelling or disconnecting during native capture releases late tracks and preserves reconnect", async (): Promise<void> => {
 	const processes = new BrowserProcesses();
 	const observations: BrowserProcess[] = [];

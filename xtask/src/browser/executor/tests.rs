@@ -92,7 +92,7 @@ fn browser_outcomes_bind_the_executed_inputs_image_inventory_and_preserved_nativ
         assert!(!fixture.working()?.exists());
         assert_eq!(fixture.phases, Phase::ALL);
         assert_eq!(outcome.image(), fixture.image);
-        assert_eq!(outcome.inventory().count(), 4);
+        assert_eq!(outcome.inventory().count(), 5);
         assert_eq!(
             SourceInputs::new(outcome.inputs())
                 .map_err(io::Error::other)?

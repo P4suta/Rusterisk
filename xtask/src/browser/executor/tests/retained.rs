@@ -90,7 +90,7 @@ fn retained_browser_lifecycle_keeps_inventory_run_audio_and_original_execution_p
         let snapshot = SourceSnapshot::read(&fixture.root).map_err(io::Error::other)?;
         let checked = read(snapshot, &fixture.image, &destination, retained.execution())
             .map_err(io::Error::other)?;
-        assert_eq!(checked.inventory().count(), 4);
+        assert_eq!(checked.inventory().count(), 5);
         assert_eq!(checked.reference_image(), None);
         assert_eq!(checked.artifacts(), destination);
         assert_ne!(

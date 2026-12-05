@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
-const REQUIRED: [&str; 4] = [
+const REQUIRED: [&str; 5] = [
+    "direct calls to both browser extensions exchange both tones",
     "actual outgoing and incoming browser calls exchange known audio and save a recording",
     "cancelling or disconnecting during native capture releases late tracks and preserves reconnect",
     "browser controls preserve monochrome reading, keyboard focus, targets, reflow, enlarged text, and spacing",
