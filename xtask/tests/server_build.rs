@@ -102,6 +102,9 @@ fn server_builds_select_both_release_executables_with_locked_bounded_steps() -> 
                 "profile.release.package.rusterisk-server.codegen-units=1",
             ]);
         }
+        if target == ServerTarget::LinuxArm64 {
+            expected.extend(["--config", r#"profile.release.lto="fat""#]);
+        }
         assert_eq!(build.arguments, expected);
         assert_eq!(build.budget, Duration::from_secs(900));
         assert_eq!(plan.source(), source);
