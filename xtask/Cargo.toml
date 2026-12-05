@@ -13,7 +13,7 @@ syn.workspace = true
 toml.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 semver = "=1.0.28"
 zip = { version = "=9.7.3", default-features = false, features = [
   "deflate-flate2",
