@@ -41,6 +41,8 @@ mod normal_logs;
 mod process;
 #[path = "sip_call/registration.rs"]
 mod registration;
+#[path = "sip_call/test_line.rs"]
+mod test_line;
 #[path = "sip_call/test_probe.rs"]
 mod test_probe;
 use tokio::net::UdpSocket;

@@ -86,6 +86,7 @@ impl Phones {
     }
 
     async fn incoming_line(&self, target: SocketAddr, gateway: &Auth) -> Result<(), ControlError> {
+        super::test_line::cancel(target, &self.gateway, gateway, [&self.alice, &self.bob]).await?;
         for (answering, name, other, other_name) in [
             (&self.alice, "alice", &self.bob, "bob"),
             (&self.bob, "bob", &self.alice, "alice"),

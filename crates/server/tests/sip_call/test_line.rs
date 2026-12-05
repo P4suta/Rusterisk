@@ -1,0 +1,102 @@
+use super::{
+    failure, final_response, late_answer, response, start_invitation_as, transfer_peer::Peer,
+    Invitation,
+};
+use rsipstack::sip::{headers::untyped::ToTypedHeader, HeadersExt, Method, Response};
+use rusterisk_config::Auth;
+use rusterisk_server::ControlError;
+use std::net::SocketAddr;
+
+async fn transaction_request(
+    phone: &Peer,
+    target: SocketAddr,
+    number: &str,
+    method: Method,
+    reply: &Response,
+) -> Result<(), ControlError> {
+    let uri = format!("sip:{number}@{target}");
+    let to = match method {
+        Method::Cancel => format!("<{uri}>"),
+        Method::Ack => reply.to_header().map_err(failure)?.value().to_owned(),
+        _ => return Err(ControlError::Unsupported),
+    };
+    let packet = format!("{method} {uri} SIP/2.0\r\nVia: {}\r\nFrom: {}\r\nTo: {to}\r\nCall-ID: {}\r\nCSeq: {} {method}\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n",
+        reply.top_via_header().map_err(failure)?.value(),
+        reply.from_header().map_err(failure)?.value(),
+        reply.call_id_header().map_err(failure)?.value(),
+        reply.cseq_header().map_err(failure)?.typed().map_err(failure)?.seq);
+    phone
+        .signal
+        .send_to(packet.as_bytes(), target)
+        .await
+        .map_err(failure)?;
+    Ok(())
+}
+
+async fn invite(
+    phone: &Peer,
+    target: SocketAddr,
+    account: &Auth,
+    number: &str,
+) -> Result<String, ControlError> {
+    let call_id = uuid::Uuid::new_v4().to_string();
+    start_invitation_as(
+        &phone.signal,
+        target,
+        phone.contact()?,
+        phone.media()?,
+        Invitation {
+            extension: number,
+            call_id: &call_id,
+            from_tag: "test-line",
+        },
+        &account.username,
+        account.password.expose(),
+    )
+    .await?;
+    Ok(call_id)
+}
+
+pub(super) async fn cancel(
+    target: SocketAddr,
+    gateway: &Peer,
+    account: &Auth,
+    desks: [&Peer; 2],
+) -> Result<(), ControlError> {
+    let number = "5550101";
+    let call_id = invite(gateway, target, account, number).await?;
+    let ((alice, left), (bob, right)) = tokio::try_join!(
+        late_answer::receive(&desks[0].signal, Method::Invite),
+        late_answer::receive(&desks[1].signal, Method::Invite)
+    )?;
+    let caller = async {
+        let progress = response(&gateway.signal).await?;
+        assert!(progress.status_code.code() < 200);
+        assert_eq!(progress.call_id_header().map_err(failure)?.value(), call_id);
+        transaction_request(gateway, target, number, Method::Cancel, &progress).await?;
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            let end = final_response(&gateway.signal).await?;
+            assert_eq!(end.call_id_header().map_err(failure)?.value(), call_id);
+            let method = end
+                .cseq_header()
+                .map_err(failure)?
+                .typed()
+                .map_err(failure)?
+                .method;
+            if method == Method::Invite {
+                transaction_request(gateway, target, number, Method::Ack, &end).await?;
+            }
+            statuses.push((end.status_code.code(), method));
+        }
+        assert!(statuses.contains(&(200, Method::Cancel)));
+        assert!(statuses.contains(&(487, Method::Invite)));
+        Ok(())
+    };
+    tokio::try_join!(
+        late_answer::ringing(desks[0], &alice, left),
+        late_answer::ringing(desks[1], &bob, right),
+        caller
+    )?;
+    Ok(())
+}
