@@ -3,6 +3,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::time::Duration;
 
 pub enum Doctor {
+    Storage,
     Runtime,
     Extension { context: String, extension: String },
     Channel(String),
@@ -12,9 +13,20 @@ pub enum Doctor {
 struct RuntimeActivity {
     #[serde(skip_serializing_if = "Option::is_none")]
     call_slots: Option<CallSlots>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<StorageObservation>,
     control: Activity,
     signaling: Activity,
     media: Activity,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StorageObservation {
+    active_recordings: u64,
+    recording_limit: u64,
+    available_recordings: u64,
+    failed_recordings: u64,
+    last_failure: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -331,6 +343,18 @@ async fn channel(remote: &Remote<'_>, id: &str) -> Result<Report, Error> {
 impl Doctor {
     pub(super) async fn read(&self, remote: &Remote<'_>, json: bool) -> Result<String, Error> {
         match self {
+            Self::Storage => {
+                let runtime: RuntimeActivity =
+                    remote.get(&["rusterisk", "diagnostics", "runtime"]).await?;
+                if json {
+                    return encode(&runtime.storage);
+                }
+                Ok(match runtime.storage {
+                    None => "Storage measurements are unavailable.".into(),
+                    Some(s) => format!("Recording slots  {} available of {}, {} active\nFailed recordings  {}\nLast failure  {}",
+                        s.available_recordings, s.recording_limit, s.active_recordings, s.failed_recordings, s.last_failure.as_deref().unwrap_or("none").escape_debug()),
+                })
+            }
             Self::Runtime => {
                 let runtime: RuntimeActivity =
                     remote.get(&["rusterisk", "diagnostics", "runtime"]).await?;

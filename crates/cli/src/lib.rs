@@ -1,3 +1,7 @@
+mod archive;
+mod history;
+pub use archive::archive;
+pub use history::history;
 mod doctor;
 mod http;
 pub use doctor::Doctor;
@@ -26,6 +30,7 @@ pub enum Error {
     ConnectionSettings(&'static str),
     Credential(io::Error),
     Runtime(io::Error),
+    Archive(io::Error),
     Transport(reqwest::Error),
     Response(&'static str),
     Remote(reqwest::StatusCode, String),
@@ -37,6 +42,7 @@ impl Error {
             Self::Input(_) | Self::Credential(_) => 2,
             Self::ConnectionSettings(_)
             | Self::Runtime(_)
+            | Self::Archive(_)
             | Self::Transport(_)
             | Self::Response(_)
             | Self::Remote(_, _) => 1,
@@ -50,7 +56,7 @@ impl std::fmt::Display for Error {
             Self::Input(message) | Self::ConnectionSettings(message) | Self::Response(message) => {
                 f.write_str(message)
             }
-            Self::Runtime(error) | Self::Credential(error) => error.fmt(f),
+            Self::Archive(error) | Self::Runtime(error) | Self::Credential(error) => error.fmt(f),
             Self::Transport(error) => error.fmt(f),
             Self::Remote(status, message) => write!(f, "HTTP {}: {message}", status.as_u16()),
         }

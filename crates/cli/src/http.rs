@@ -44,7 +44,7 @@ pub(super) fn valid_username(username: &str) -> bool {
         && !username.chars().any(char::is_control)
 }
 
-async fn body(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
+pub(super) async fn body(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE as u64)
@@ -72,6 +72,8 @@ struct Ping {
     timestamp: String,
     asterisk_id: String,
 }
+
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) struct Remote<'a> {
     origin: Url,
@@ -104,7 +106,11 @@ impl<'a> Remote<'a> {
         })
     }
 
-    fn builder(&self, method: Method, path: &[&str]) -> Result<reqwest::RequestBuilder, Error> {
+    pub(super) fn builder(
+        &self,
+        method: Method,
+        path: &[&str],
+    ) -> Result<reqwest::RequestBuilder, Error> {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .map_err(|_| Error::ConnectionSettings("Invalid server origin"))?
@@ -127,8 +133,32 @@ impl<'a> Remote<'a> {
         self.check_status(response, expected).await
     }
 
+    pub(super) fn server(&self) -> &str {
+        self.origin.as_str()
+    }
+
+    pub(super) async fn get_page(
+        &self,
+        limit: u16,
+        cursor: Option<&str>,
+    ) -> Result<reqwest::Response, Error> {
+        let mut request = self
+            .builder(Method::GET, &["rusterisk", "call-history"])?
+            .timeout(REQUEST_TIMEOUT)
+            .build()?;
+        {
+            let mut query = request.url_mut().query_pairs_mut();
+            query.append_pair("limit", &limit.to_string());
+            if let Some(cursor) = cursor {
+                query.append_pair("cursor", cursor);
+            }
+        }
+        let response = self.client.execute(request).await?;
+        self.check_status(response, StatusCode::OK).await
+    }
+
     pub(super) async fn stream(&self, path: &[&str]) -> Result<reqwest::Response, Error> {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(REQUEST_TIMEOUT, async {
             let response = self.builder(Method::GET, path)?.send().await?;
             self.check_status(response, StatusCode::OK).await
         })
@@ -158,7 +188,7 @@ impl<'a> Remote<'a> {
             .map_err(|_| Error::Response("Invalid test call result"))
     }
 
-    async fn check_status(
+    pub(super) async fn check_status(
         &self,
         response: reqwest::Response,
         expected: StatusCode,
@@ -181,7 +211,7 @@ impl<'a> Remote<'a> {
 
     pub(super) async fn get<T: DeserializeOwned>(&self, path: &[&str]) -> Result<T, Error> {
         let response = self
-            .request(Method::GET, path, StatusCode::OK, Duration::from_secs(10))
+            .request(Method::GET, path, StatusCode::OK, REQUEST_TIMEOUT)
             .await?;
         serde_json::from_slice(&body(response).await?)
             .map_err(|_| Error::Response("Invalid ARI response"))

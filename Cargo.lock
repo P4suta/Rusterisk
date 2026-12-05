@@ -2474,10 +2474,12 @@ name = "rusterisk-cli"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "hex",
  "jiff",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "url",
