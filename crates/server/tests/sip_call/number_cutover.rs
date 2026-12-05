@@ -74,6 +74,14 @@ impl Phones {
                     .await
                     .map_err(|error| failure(format!("cutover call to Charlie: {error}")))?;
                 contact(&third, charlie, target, 0).await?;
+                super::super::test_line::rejected_invitation(
+                    &second_line,
+                    target,
+                    gateway,
+                    "5550101",
+                    603,
+                )
+                .await?;
                 destinations(client, &[("charlie", Registration::Absent)]).await?;
                 fs::write(&file, backup).map_err(failure)?;
                 client.reload_configuration().await.map_err(failure)?;

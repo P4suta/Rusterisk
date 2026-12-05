@@ -94,6 +94,20 @@ pub(super) async fn ring_until_cancelled(desk: &Peer, expected: &str) -> Result<
     late_answer::ringing(desk, &invite, target).await
 }
 
+pub(super) async fn rejected_invitation(
+    caller: &Peer,
+    target: SocketAddr,
+    account: &Auth,
+    number: &str,
+    expected_status: u16,
+) -> Result<(), ControlError> {
+    let id = invite(caller, target, account, number).await?;
+    let failed = final_response(&caller.signal).await?;
+    assert_eq!(failed.call_id_header().map_err(failure)?.value(), id);
+    assert_eq!(failed.status_code.code(), expected_status);
+    transaction_request(caller, target, number, InviteFollowup::Acknowledge, &failed).await
+}
+
 pub(super) async fn unavailable_consultation(
     target: SocketAddr,
     desk: &Peer,
@@ -111,12 +125,7 @@ pub(super) async fn unavailable_consultation(
         "sendonly",
     )
     .await?;
-    let number = "103";
-    let id = invite(desk, target, account, number).await?;
-    let failed = final_response(&desk.signal).await?;
-    assert_eq!(failed.call_id_header().map_err(failure)?.value(), id);
-    assert_eq!(failed.status_code.code(), expected_status);
-    transaction_request(desk, target, number, InviteFollowup::Acknowledge, &failed).await?;
+    rejected_invitation(desk, target, account, "103", expected_status).await?;
     super::update_direction(
         &desk.signal,
         target,
