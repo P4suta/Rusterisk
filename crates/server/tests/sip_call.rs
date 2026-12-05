@@ -41,6 +41,8 @@ mod normal_logs;
 mod process;
 #[path = "sip_call/registration.rs"]
 mod registration;
+#[path = "sip_call/test_line.rs"]
+mod test_line;
 #[path = "sip_call/test_probe.rs"]
 mod test_probe;
 use tokio::net::UdpSocket;
@@ -122,7 +124,7 @@ async fn answer_dialog_at(
 ) -> Result<(SocketAddr, String, AckIdentity), ControlError> {
     use rsipstack::sip::headers::untyped::ToTypedHeader;
 
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     let (size, peer) = Wait::Ready
         .bounded(signal.recv_from(&mut bytes))
         .await
@@ -162,7 +164,7 @@ async fn answer_dialog_at(
         .typed()
         .map_err(failure)?
         .uri;
-    let ack = format!("ACK {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {};tag=phone\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", signal.local_addr().map_err(failure)?, request.to_header().map_err(failure)?.value(), request.from_header().map_err(failure)?.value(), request.call_id_header().map_err(failure)?.value());
+    let ack = format!("ACK {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {};tag=phone\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", contact, request.to_header().map_err(failure)?.value(), request.from_header().map_err(failure)?.value(), request.call_id_header().map_err(failure)?.value());
     Ok((offered.remote, ack, acknowledgement))
 }
 
@@ -276,22 +278,23 @@ async fn update_direction(
     signal: &UdpSocket,
     target: SocketAddr,
     ack: &str,
-    audio: &SocketPair,
+    audio: SocketAddr,
     sequence: u32,
     version: u64,
     direction: &str,
 ) -> Result<(), ControlError> {
     use rsipstack::sip::headers::untyped::ToTypedHeader;
 
+    let contact = SocketAddr::new(audio.ip(), signal.local_addr().map_err(failure)?.port());
     let body = Session {
-        remote: audio.local_addr().map_err(failure)?,
+        remote: audio,
         codec: Codec::Pcmu,
         payload_type: 0,
         telephone: Some(DtmfFormat::new(101, 8000).map_err(failure)?),
         direction: Direction::SendRecv,
         security: rusterisk_sip::SessionSecurity::Rtp,
     }
-    .answer(audio.local_addr().map_err(failure)?, 1)
+    .answer(audio, 1)
     .map_err(failure)?
     .replace("o=rusterisk 1 1 IN", &format!("o=rusterisk 1 {version} IN"))
     .replace("a=sendrecv", &format!("a={direction}"));
@@ -299,6 +302,11 @@ async fn update_direction(
         return Err(ControlError::Invalid("Expected direction acknowledgement"));
     };
     let transactions = BranchNamespace::random()?;
+    let call_id = template
+        .call_id_header()
+        .map_err(failure)?
+        .value()
+        .to_owned();
     let mut packet = |transaction| {
         let via = template
             .top_via_header()
@@ -311,12 +319,27 @@ async fn update_direction(
     };
     let offer = packet(0)?.replace("ACK sip:", "INVITE sip:")
         .replace("CSeq: 2 ACK", &format!("CSeq: {sequence} INVITE"))
-        .replace("Content-Length: 0\r\n\r\n", &format!("Contact: <sip:phone@{}>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{body}", signal.local_addr().map_err(failure)?, body.len()));
+        .replace("Content-Length: 0\r\n\r\n", &format!("Contact: <sip:phone@{}>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{body}", contact, body.len()));
     signal
         .send_to(offer.as_bytes(), target)
         .await
         .map_err(failure)?;
-    assert_eq!(response(signal).await?.status_code.code(), 200);
+    assert_eq!(
+        final_response_matching(signal, |reply| {
+            let cseq = reply
+                .cseq_header()
+                .map_err(failure)?
+                .typed()
+                .map_err(failure)?;
+            Ok(cseq.seq == sequence
+                && cseq.method == Method::Invite
+                && reply.call_id_header().map_err(failure)?.value() == call_id)
+        })
+        .await?
+        .status_code
+        .code(),
+        200
+    );
     let ack = packet(1)?.replace("CSeq: 2 ACK", &format!("CSeq: {sequence} ACK"));
     signal
         .send_to(ack.as_bytes(), target)
@@ -733,7 +756,7 @@ async fn control_requests_establish_two_sip_calls_and_bridge_received_audio(
 }
 
 async fn response(signal: &UdpSocket) -> Result<rsipstack::sip::Response, ControlError> {
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     let (size, _) = Wait::Ready
         .bounded(signal.recv_from(&mut bytes))
         .await
@@ -1004,7 +1027,7 @@ async fn authenticated_incoming_calls_enter_stasis_before_answer_and_exchange_au
             if direction == "sendrecv" {
                 controller.execute(credentials()?, None, Action::Mute { channel: incoming.clone(), direction: MuteDirection::Incoming }).await?;
             }
-            update_direction(&alice, target, &ack, &alice_audio, sequence, version, direction).await?;
+            update_direction(&alice, target, &ack, alice_audio.local_addr().map_err(failure)?, sequence, version, direction).await?;
             if direction == "sendonly" {
                 matching_event(&mut events.events, |event| matches!(event, EventKind::ChannelHold { channel, musicclass: Some(class) } if channel.id == incoming && class == "default")).await?;
             } else if direction == "sendrecv" {
@@ -1026,7 +1049,7 @@ async fn authenticated_incoming_calls_enter_stasis_before_answer_and_exchange_au
         send_voice(&alice_audio, alice_target, &mut alice_sender, 4000).await?;
         receive_audio(&bob_audio, 4000).await?;
         for (sequence, version, direction) in [(1, 2, "sendonly"), (2, 3, "sendrecv")] {
-            update_direction(&bob, target, &bob_ack, &bob_audio, sequence, version, direction).await?;
+            update_direction(&bob, target, &bob_ack, bob_audio.local_addr().map_err(failure)?, sequence, version, direction).await?;
             matching_event(&mut events.events, |event| match direction {
                 "sendonly" => matches!(event, EventKind::ChannelHold { channel, .. } if channel.id.as_str() == "bob"),
                 _ => matches!(event, EventKind::ChannelUnhold { channel } if channel.id.as_str() == "bob"),
@@ -1361,7 +1384,7 @@ async fn dialplan_and_http_playback_deliver_sound_and_recording_audio_before_com
 }
 
 async fn finish_bye(socket: &UdpSocket) -> Result<(), ControlError> {
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     for _ in 0..4 {
         let (size, peer) = Wait::Ready
             .bounded(socket.recv_from(&mut bytes))

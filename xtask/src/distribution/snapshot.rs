@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const EXTRA: [&str; 18] = [
+const EXTRA: [&str; 20] = [
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "docs/rust-sdk.md",
@@ -25,6 +25,8 @@ const EXTRA: [&str; 18] = [
     "config/pjsip.conf",
     "config/rtp.conf",
     "config/extensions.conf",
+    "config/test-line-pjsip.conf",
+    "config/test-line-extensions.conf",
 ];
 
 #[derive(Debug)]

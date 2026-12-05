@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 mod dialplan_pattern;
@@ -419,14 +419,87 @@ pub enum Reload {
 
 impl Config {
     pub fn load(directory: &Path) -> Result<Self, ConfigError> {
+        Self::load_using(directory, Dialplan::parse)
+    }
+
+    pub fn load_for_migration(directory: &Path) -> (Result<Self, ConfigError>, MigrationReport) {
+        let mut report = MigrationReport::default();
+        let config = Self::load_using(directory, |source| {
+            let mut first = None;
+            let parsed =
+                Dialplan::parse_steps(source, |issue, context, extension, priority, name| {
+                    report.points.push(MigrationPoint {
+                        line: issue.line,
+                        context: context.into(),
+                        extension: extension.into(),
+                        priority,
+                        application: if valid_name(name) {
+                            name
+                        } else {
+                            "(invalid name)"
+                        }
+                        .into(),
+                    });
+                    first.get_or_insert(issue);
+                    Ok(())
+                });
+            if let Some(error) = first {
+                report.partial_dialplan = parsed.ok().map(|mut plan| {
+                    let rejected: BTreeSet<_> = report
+                        .points
+                        .iter()
+                        .map(|point| {
+                            (
+                                point.context.as_str(),
+                                dialplan_pattern::ExtensionKey::from(point.extension.as_str()),
+                                point.priority,
+                            )
+                        })
+                        .collect();
+                    plan.steps.retain(|step| {
+                        !rejected.contains(&(
+                            step.context.as_str(),
+                            dialplan_pattern::ExtensionKey::from(step.extension.as_str()),
+                            step.priority,
+                        ))
+                    });
+                    plan
+                });
+                Err(error)
+            } else {
+                parsed
+            }
+        });
+        (config, report)
+    }
+
+    fn load_using(
+        directory: &Path,
+        parse: impl FnOnce(&str) -> Result<Dialplan, ConfigError>,
+    ) -> Result<Self, ConfigError> {
         enum Missing {
             Reject,
             Empty,
         }
         fn read(directory: &Path, file: &str, missing: Missing) -> Result<String, ConfigError> {
             use std::io::Read;
-            let input = match std::fs::File::open(directory.join(file)) {
-                Ok(input) => input,
+            let path = directory.join(file);
+            let error = |issue: std::io::Error| ConfigError::at(file, 0, issue.to_string());
+            let regular = |metadata: std::fs::Metadata| {
+                if !metadata.is_file() {
+                    Err(ConfigError::at(
+                        file,
+                        0,
+                        "configuration input must be a regular file",
+                    ))
+                } else if metadata.len() > MAX_FILE as u64 {
+                    Err(ConfigError::at(file, 0, "file exceeds 1 MiB"))
+                } else {
+                    Ok(())
+                }
+            };
+            match std::fs::metadata(&path) {
+                Ok(metadata) => regular(metadata)?,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound
                         && matches!(missing, Missing::Empty) =>
@@ -434,23 +507,30 @@ impl Config {
                     return Ok(String::new());
                 }
                 Err(error) => return Err(ConfigError::at(file, 0, error.to_string())),
-            };
+            }
+            let mut options = std::fs::File::options();
+            options.read(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+            let input = options.open(path).map_err(error)?;
+            regular(input.metadata().map_err(error)?)?;
             let mut source = String::new();
             input
                 .take(MAX_FILE as u64 + 1)
                 .read_to_string(&mut source)
-                .map_err(|error| ConfigError::at(file, 0, error.to_string()))?;
+                .map_err(error)?;
             if source.len() > MAX_FILE {
                 return Err(ConfigError::at(file, 0, "file exceeds 1 MiB"));
             }
             Ok(source)
         }
-        Self::parse(
+        let config = Self::parse_using(
             &read(directory, "http.conf", Missing::Reject)?,
             &read(directory, "ari.conf", Missing::Reject)?,
             &read(directory, "pjsip.conf", Missing::Reject)?,
             &read(directory, "rtp.conf", Missing::Reject)?,
             &read(directory, "extensions.conf", Missing::Reject)?,
+            parse,
         )?
         .with_websocket_configuration(
             &read(directory, "chan_websocket.conf", Missing::Empty)?,
@@ -460,7 +540,9 @@ impl Config {
             directory,
             "musiconhold.conf",
             Missing::Empty,
-        )?)
+        )?)?;
+        config.validate_runtime()?;
+        Ok(config)
     }
 
     pub fn parse(
@@ -469,6 +551,17 @@ impl Config {
         sip: &str,
         rtp: &str,
         dialplan: &str,
+    ) -> Result<Self, ConfigError> {
+        Self::parse_using(http, ari, sip, rtp, dialplan, Dialplan::parse)
+    }
+
+    fn parse_using(
+        http: &str,
+        ari: &str,
+        sip: &str,
+        rtp: &str,
+        dialplan: &str,
+        parse: impl FnOnce(&str) -> Result<Dialplan, ConfigError>,
     ) -> Result<Self, ConfigError> {
         let http_ini = Ini::parse("http.conf", http)?;
         if http_ini.sections.len() != 1 {
@@ -554,7 +647,7 @@ impl Config {
                 turn_username: None,
                 turn_password: None,
             },
-            dialplan: Dialplan::parse(dialplan)?,
+            dialplan: parse(dialplan)?,
         };
         for section in Ini::parse("ari.conf", ari)?.sections {
             if section.name == "general" {
@@ -1136,8 +1229,30 @@ pub enum Application {
     Hangup,
 }
 
+#[derive(Debug, Default)]
+pub struct MigrationReport {
+    pub points: Vec<MigrationPoint>,
+    pub partial_dialplan: Option<Dialplan>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MigrationPoint {
+    pub line: usize,
+    pub context: String,
+    pub extension: String,
+    pub priority: u16,
+    pub application: String,
+}
+
 impl Dialplan {
     pub fn parse(source: &str) -> Result<Self, ConfigError> {
+        Self::parse_steps(source, |error, _, _, _, _| Err(error))
+    }
+
+    fn parse_steps(
+        source: &str,
+        mut unsupported: impl FnMut(ConfigError, &str, &str, u16, &str) -> Result<(), ConfigError>,
+    ) -> Result<Self, ConfigError> {
         let file = "extensions.conf";
         if source.len() > MAX_FILE {
             return Err(ConfigError::at(file, 1, "file exceeds 1 MiB"));
@@ -1146,13 +1261,14 @@ impl Dialplan {
         let mut extension = String::new();
         let mut priority = 0u16;
         let mut steps = Vec::new();
+        let mut rejected = 0;
         for (index, raw) in source.lines().enumerate() {
             let line = raw.split(';').next().unwrap_or("").trim();
             let error = |reason: &str| ConfigError::at(file, index + 1, reason);
             if line.is_empty() {
                 continue;
             }
-            if line.len() > 4096 || steps.len() >= 4096 {
+            if line.len() > 4096 || steps.len() + rejected >= 4096 {
                 return Err(error("dialplan capacity exceeded"));
             }
             if let Some(name) = line
@@ -1223,82 +1339,13 @@ impl Dialplan {
             let arguments = arguments
                 .strip_suffix(')')
                 .ok_or_else(|| error("unclosed application"))?;
-            validate_expansion(arguments).map_err(error)?;
-            let application = match name.to_ascii_lowercase().as_str() {
-                "noop" => Application::NoOp(arguments.into()),
-                "set" => {
-                    let (variable, value) = arguments
-                        .split_once('=')
-                        .ok_or_else(|| error("Set requires a variable and value"))?;
-                    if !valid_variable_expression(variable) {
-                        return Err(error("invalid Set variable"));
-                    }
-                    Application::Set {
-                        variable: variable.into(),
-                        value: value.into(),
-                    }
+            let application = match Application::parse(name, arguments, index + 1) {
+                Ok(application) => application,
+                Err(issue) => {
+                    unsupported(issue, &context, &extension, priority, name)?;
+                    rejected += 1;
+                    continue;
                 }
-                "answer" if arguments.is_empty() => Application::Answer,
-                "hangup" if arguments.is_empty() => Application::Hangup,
-                "playback" if valid_name(arguments) => Application::Playback(arguments.into()),
-                "wait" => Application::Wait(
-                    WaitDuration::parse(arguments).map_err(|reason| error(&reason.to_string()))?,
-                ),
-                "stasis" => {
-                    let mut parts = arguments.split(',');
-                    let name = parts.next().unwrap_or("");
-                    if !valid_name(name) {
-                        return Err(error("invalid Stasis application"));
-                    }
-                    Application::Stasis {
-                        application: name.into(),
-                        arguments: parts.map(String::from).collect(),
-                    }
-                }
-                "dial" => {
-                    let mut parts = arguments.split(',');
-                    let destinations: Vec<String> = parts
-                        .next()
-                        .unwrap_or("")
-                        .split('&')
-                        .map(String::from)
-                        .collect();
-                    if !runtime_validation::valid_dial_destinations(&destinations) {
-                        return Err(error("Dial requires PJSIP destinations"));
-                    }
-                    let timeout = parts
-                        .next()
-                        .filter(|value| !value.is_empty())
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| error("invalid Dial timeout"))?;
-                    if timeout == Some(0) || parts.next().is_some() {
-                        return Err(error("unsupported Dial arguments"));
-                    }
-                    Application::Dial {
-                        destinations,
-                        timeout,
-                    }
-                }
-                "goto" => {
-                    let parts: Vec<&str> = arguments.split(',').collect();
-                    let (context, extension, rank) = match parts.as_slice() {
-                        [rank] => (None, None, *rank),
-                        [extension, rank] => (None, Some((*extension).into()), *rank),
-                        [context, extension, rank] => {
-                            (Some((*context).into()), Some((*extension).into()), *rank)
-                        }
-                        _ => return Err(error("invalid Goto arguments")),
-                    };
-                    Application::Goto {
-                        context,
-                        extension,
-                        priority: rank
-                            .parse()
-                            .map_err(|_| error("Goto requires a numeric priority"))?,
-                    }
-                }
-                _ => return Err(error("unsupported application or arguments")),
             };
             if steps.iter().any(|step: &Step| {
                 step.context == context && step.extension == extension && step.priority == priority
@@ -1313,6 +1360,89 @@ impl Dialplan {
             });
         }
         Ok(Self { steps })
+    }
+}
+
+impl Application {
+    fn parse(name: &str, arguments: &str, line: usize) -> Result<Self, ConfigError> {
+        let error = |reason: &str| ConfigError::at("extensions.conf", line, reason);
+        validate_expansion(arguments).map_err(error)?;
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "noop" => Self::NoOp(arguments.into()),
+            "set" => {
+                let (variable, value) = arguments
+                    .split_once('=')
+                    .ok_or_else(|| error("Set requires a variable and value"))?;
+                if !valid_variable_expression(variable) {
+                    return Err(error("invalid Set variable"));
+                }
+                Self::Set {
+                    variable: variable.into(),
+                    value: value.into(),
+                }
+            }
+            "answer" if arguments.is_empty() => Self::Answer,
+            "hangup" if arguments.is_empty() => Self::Hangup,
+            "playback" if valid_name(arguments) => Self::Playback(arguments.into()),
+            "wait" => Self::Wait(
+                WaitDuration::parse(arguments).map_err(|reason| error(&reason.to_string()))?,
+            ),
+            "stasis" => {
+                let mut parts = arguments.split(',');
+                let name = parts.next().unwrap_or("");
+                if !valid_name(name) {
+                    return Err(error("invalid Stasis application"));
+                }
+                Self::Stasis {
+                    application: name.into(),
+                    arguments: parts.map(String::from).collect(),
+                }
+            }
+            "dial" => {
+                let mut parts = arguments.split(',');
+                let destinations: Vec<String> = parts
+                    .next()
+                    .unwrap_or("")
+                    .split('&')
+                    .map(String::from)
+                    .collect();
+                if !runtime_validation::valid_dial_destinations(&destinations) {
+                    return Err(error("Dial requires PJSIP destinations"));
+                }
+                let timeout = parts
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| error("invalid Dial timeout"))?;
+                if timeout == Some(0) || parts.next().is_some() {
+                    return Err(error("unsupported Dial arguments"));
+                }
+                Self::Dial {
+                    destinations,
+                    timeout,
+                }
+            }
+            "goto" => {
+                let parts: Vec<&str> = arguments.split(',').collect();
+                let (context, extension, rank) = match parts.as_slice() {
+                    [rank] => (None, None, *rank),
+                    [extension, rank] => (None, Some((*extension).into()), *rank),
+                    [context, extension, rank] => {
+                        (Some((*context).into()), Some((*extension).into()), *rank)
+                    }
+                    _ => return Err(error("invalid Goto arguments")),
+                };
+                Self::Goto {
+                    context,
+                    extension,
+                    priority: rank
+                        .parse()
+                        .map_err(|_| error("Goto requires a numeric priority"))?,
+                }
+            }
+            _ => return Err(error("unsupported application or arguments")),
+        })
     }
 }
 

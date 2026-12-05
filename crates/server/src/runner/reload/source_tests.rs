@@ -1,4 +1,4 @@
-use super::{load_startup_configuration, DirectoryReloadRequest};
+use super::DirectoryReloadRequest;
 use crate::{ControlError, Controller, Credentials, Runner};
 use rusterisk_config::{Config, ConfigError};
 use rusterisk_core::Wake;
@@ -108,7 +108,7 @@ fn gated_load(
         release
             .recv_timeout(Wait::Ready.duration())
             .map_err(checkpoint_failure)?;
-        load_startup_configuration(directory)
+        Config::load(directory)
     }
 }
 
@@ -144,11 +144,9 @@ async fn a_cancelled_started_loader_keeps_admission_busy_until_it_is_reaped(
             drop(caller);
             runner.tick_reload()?;
             let (reply, rejected) = oneshot::channel();
-            runner.reload.begin_loading(
-                inputs.directory.path().to_owned(),
-                reply,
-                load_startup_configuration,
-            );
+            runner
+                .reload
+                .begin_loading(inputs.directory.path().to_owned(), reply, Config::load);
             let rejected = bounded(async { rejected.await.map_err(failure) }).await?;
             require(
                 rejected == Err(ControlError::Capacity),

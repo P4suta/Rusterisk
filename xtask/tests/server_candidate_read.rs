@@ -52,7 +52,7 @@ fn server_candidates_bind_archive_checksum_source_and_executable_bytes(
         let candidate = ServerCandidate::read(&directory, ServerTarget::MacOsArm64)?;
         assert_eq!(candidate.name().file_name(), capture.name().file_name());
         assert_eq!(candidate.source_digest(), capture.source_digest());
-        assert_eq!(candidate.files().count(), 10);
+        assert_eq!(candidate.files().count(), 12);
         assert!(candidate
             .files()
             .any(|(path, bytes)| path == "bin/rusterisk" && bytes == binary()));

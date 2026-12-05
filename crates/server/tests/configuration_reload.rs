@@ -394,6 +394,24 @@ impl Fixture {
             .await
     }
 
+    async fn compare_offline_rejection(&mut self, expected_file: &str) -> Result<(), ControlError> {
+        let error = Config::load(&self.config_directory)
+            .err()
+            .ok_or(ControlError::Invalid(
+                "Offline validation accepted a broken input",
+            ))?;
+        assert_eq!(error.file, expected_file);
+        let body = self
+            .request(Method::POST, RELOAD, Some(OLD), "")
+            .await?
+            .status(StatusCode::UNPROCESSABLE_ENTITY)?;
+        let rejected: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(rejected["file"], error.file);
+        assert_eq!(rejected["line"], error.line);
+        assert_eq!(rejected["reason"], error.reason);
+        Ok(())
+    }
+
     fn replace_files(&self, access: Access) -> Result<(), ControlError> {
         write_configuration(
             &self.config_directory,
@@ -663,6 +681,57 @@ async fn directory_reload_checks_current_access_and_preserves_connections_and_ca
         fixture
             .observed("before-reload", Observation::Destroyed)
             .await
+    }
+    .await;
+    fixture.finish(primary).await
+}
+
+#[tokio::test]
+async fn directory_reload_applies_the_offline_file_contract_before_replacing_settings(
+) -> Result<(), ControlError> {
+    let mut fixture = Fixture::new(Source::Directory).await?;
+    let primary = async {
+        fixture.connect().await?;
+        for name in [
+            "chan_websocket.conf",
+            "websocket_client.conf",
+            "musiconhold.conf",
+        ] {
+            std::fs::remove_file(fixture.config_directory.join(name)).map_err(failure)?;
+        }
+        fixture
+            .request(Method::POST, RELOAD, Some(OLD), "")
+            .await?
+            .status(StatusCode::NO_CONTENT)?;
+        for name in [
+            "http.conf",
+            "ari.conf",
+            "pjsip.conf",
+            "rtp.conf",
+            "extensions.conf",
+        ] {
+            let input = fixture.config_directory.join(name);
+            let saved = std::fs::read(&input).map_err(failure)?;
+            std::fs::remove_file(&input).map_err(failure)?;
+            fixture.compare_offline_rejection(name).await?;
+            std::fs::write(input, saved).map_err(failure)?;
+        }
+        let optional = fixture.config_directory.join("musiconhold.conf");
+        std::fs::create_dir(&optional).map_err(failure)?;
+        fixture
+            .compare_offline_rejection("musiconhold.conf")
+            .await?;
+        std::fs::remove_dir(&optional).map_err(failure)?;
+        std::fs::write(&optional, vec![b' '; 1024 * 1024 + 1]).map_err(failure)?;
+        fixture
+            .compare_offline_rejection("musiconhold.conf")
+            .await?;
+        std::fs::remove_file(optional).map_err(failure)?;
+        fixture
+            .request(Method::POST, RELOAD, Some(OLD), "")
+            .await?
+            .status(StatusCode::NO_CONTENT)?;
+        Ok(())
     }
     .await;
     fixture.finish(primary).await

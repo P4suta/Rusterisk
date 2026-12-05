@@ -302,7 +302,20 @@ async fn exercise(
                 &consultation_dialog,
                 [target, consultation_peer],
             )
-            .await
+            .await?;
+            if matches!(operation, Exercise::RetireSource) {
+                super::loopback_extensions::call_during(
+                    target,
+                    &first,
+                    ("phone", "test-password"),
+                    "100",
+                    &bob,
+                    "100",
+                    async |_| Ok(()),
+                )
+                .await?;
+            }
+            Ok(())
         }
         Exercise::PeerEnded(Survivor::Charlie) => {
             survivor_shutdown::end(

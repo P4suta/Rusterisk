@@ -22,6 +22,7 @@ fn informational_modes_do_not_require_configuration_and_validation_is_distinct_f
     assert_eq!(
         parse(&["--config-dir", "settings", "--check-config"])?,
         Command::Check {
+            explain: false,
             directory: PathBuf::from("settings"),
             data_directory: PathBuf::from("data"),
         }
@@ -41,6 +42,7 @@ fn persistence_paths_are_explicit_bounded_and_independent_of_configuration() -> 
             "private calls",
         ])?,
         Command::Check {
+            explain: false,
             directory: PathBuf::from("settings"),
             data_directory: PathBuf::from("private calls"),
         }

@@ -15,6 +15,11 @@ use std::{
 
 use rusterisk_server::ControlError;
 
+#[path = "crossed_answers.rs"]
+mod crossed_answers;
+#[path = "number_cutover.rs"]
+mod number_cutover;
+
 #[derive(Clone, Copy)]
 pub(super) enum CallPath {
     RegisteredExtensions,
@@ -56,6 +61,34 @@ pub(super) struct Phones {
     gateway: Peer,
 }
 
+fn account<'a>(config: &'a Config, name: &str) -> Result<&'a Auth, ControlError> {
+    config
+        .auth
+        .iter()
+        .find(|entry| entry.username == name)
+        .ok_or(ControlError::Invalid("Missing SIP fixture account"))
+}
+
+async fn contact(
+    phone: &Peer,
+    account: &Auth,
+    target: SocketAddr,
+    expires: u32,
+) -> Result<(), ControlError> {
+    let contacts = register(
+        &phone.signal,
+        target,
+        phone.contact()?,
+        &account.username,
+        account.password.expose(),
+        1,
+        expires,
+    )
+    .await?;
+    assert_eq!(contacts, usize::from(expires != 0));
+    Ok(())
+}
+
 impl Phones {
     pub(super) async fn bind(bind: IpAddr, advertised: IpAddr) -> Result<Self, ControlError> {
         Ok(Self {
@@ -65,11 +98,91 @@ impl Phones {
         })
     }
 
-    pub(super) fn settings(&self) -> Result<(String, String), ControlError> {
+    pub(super) fn settings(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<(String, String), ControlError> {
+        let combined = |name: &str| -> Result<String, ControlError> {
+            let mut source = std::fs::read_to_string(directory.join(name)).map_err(failure)?;
+            source.push_str(
+                &std::fs::read_to_string(directory.join(format!("test-line-{name}")))
+                    .map_err(failure)?,
+            );
+            Ok(source)
+        };
         let gateway = self.gateway.contact()?;
-        let sip = format!("{}\n[gateway-auth]\ntype=auth\nauth_type=userpass\nusername=gateway\npassword=development-gateway\n[gateway]\ntype=aor\ncontact=sip:gateway@{gateway}\n[gateway]\ntype=endpoint\ntransport=udp\nauth=gateway-auth\naors=gateway\ncontext=from-line\ndisallow=all\nallow=ulaw\n", include_str!("../../../../config/pjsip.conf"));
-        let extensions = format!("{}exten => 901,1,Dial(PJSIP/5551200@gateway)\n[from-line]\nexten => 5550101,1,Dial(PJSIP/alice)\n", include_str!("../../../../config/extensions.conf"));
-        Ok((sip, extensions))
+        let sip = combined("pjsip.conf")?.replace(
+            "sip:gateway@127.0.0.1:5070",
+            &format!("sip:gateway@{gateway}"),
+        );
+        Ok((sip, combined("extensions.conf")?))
+    }
+
+    async fn incoming_line(
+        &self,
+        target: SocketAddr,
+        gateway: &Auth,
+        alice: &Auth,
+        bob: &Auth,
+        unavailable: u16,
+    ) -> Result<(), ControlError> {
+        super::test_line::cancel(target, &self.gateway, gateway, [&self.alice, &self.bob]).await?;
+        for (answering, account, other, other_name) in [
+            (&self.alice, alice, &self.bob, "bob"),
+            (&self.bob, bob, &self.alice, "alice"),
+        ] {
+            let cancelled = super::test_line::ring_until_cancelled(other, other_name);
+            tokio::try_join!(
+                cancelled,
+                super::loopback_extensions::call_during(
+                    target,
+                    &self.gateway,
+                    (&gateway.username, gateway.password.expose()),
+                    "5550101",
+                    answering,
+                    &account.username,
+                    async |dialog| {
+                        super::test_line::unavailable_consultation(
+                            target,
+                            answering,
+                            account,
+                            &dialog,
+                            unavailable,
+                        )
+                        .await
+                    }
+                )
+            )?;
+        }
+        Ok(())
+    }
+
+    async fn reception_fallback(
+        &self,
+        config: &Config,
+        target: SocketAddr,
+    ) -> Result<(), ControlError> {
+        let charlie = account(config, "charlie")?;
+        let third = Peer::bind(
+            self.alice.signal.local_addr().map_err(failure)?.ip(),
+            self.alice.contact()?.ip(),
+        )
+        .await?;
+        contact(&third, charlie, target, 300).await?;
+        let called = tokio::try_join!(
+            super::test_line::decline(&self.alice, "alice"),
+            super::test_line::decline(&self.bob, "bob"),
+            call(
+                target,
+                &self.gateway,
+                account(config, "gateway")?,
+                "5550100",
+                &third,
+                "charlie"
+            )
+        )
+        .map(|_| ());
+        combine(called, contact(&third, charlie, target, 0).await)
     }
 
     pub(super) async fn exercise(
@@ -77,32 +190,12 @@ impl Phones {
         config: &Config,
         target: SocketAddr,
         path: CallPath,
+        unavailable: u16,
     ) -> Result<(), ControlError> {
-        let account = |name: &str| -> Result<&Auth, ControlError> {
-            config
-                .auth
-                .iter()
-                .find(|entry| entry.username == name)
-                .ok_or(ControlError::Invalid("Missing SIP fixture account"))
-        };
-        let alice = account("alice")?;
-        let bob = account("bob")?;
-        for (serial, phone, auth) in [(1, &self.alice, alice), (2, &self.bob, bob)] {
-            let count = register(
-                &phone.signal,
-                target,
-                phone.contact()?,
-                &auth.username,
-                auth.password.expose(),
-                serial,
-                300,
-            )
-            .await?;
-            if count != 1 {
-                return Err(ControlError::Invalid(
-                    "Expected one registered phone contact",
-                ));
-            }
+        let alice = account(config, "alice")?;
+        let bob = account(config, "bob")?;
+        for (phone, auth) in [(&self.alice, alice), (&self.bob, bob)] {
+            contact(phone, auth, target, 300).await?;
         }
         let call_result = async {
             match path {
@@ -111,15 +204,15 @@ impl Phones {
                     call(target, &self.bob, bob, "101", &self.alice, "alice").await
                 }
                 CallPath::IncomingTrunk => {
-                    call(
+                    self.incoming_line(
                         target,
-                        &self.gateway,
-                        account("gateway")?,
-                        "5550101",
-                        &self.alice,
-                        "alice",
+                        account(config, "gateway")?,
+                        alice,
+                        bob,
+                        unavailable,
                     )
-                    .await
+                    .await?;
+                    self.reception_fallback(config, target).await
                 }
                 CallPath::OutgoingTrunk => {
                     call(target, &self.alice, alice, "901", &self.gateway, "5551200").await
@@ -128,25 +221,8 @@ impl Phones {
         }
         .await;
         let mut result = call_result;
-        for (serial, phone, auth) in [(3, &self.alice, alice), (4, &self.bob, bob)] {
-            let cleared = register(
-                &phone.signal,
-                target,
-                phone.contact()?,
-                &auth.username,
-                auth.password.expose(),
-                serial,
-                0,
-            )
-            .await
-            .and_then(|count| {
-                if count == 0 {
-                    Ok(())
-                } else {
-                    Err(ControlError::Invalid("Registered contact survived removal"))
-                }
-            });
-            result = combine(result, cleared);
+        for (phone, auth) in [(&self.alice, alice), (&self.bob, bob)] {
+            result = combine(result, contact(phone, auth, target, 0).await);
         }
         result
     }
@@ -175,7 +251,8 @@ async fn compare(path: CallPath) -> Result<(), ControlError> {
         return Err(ControlError::Invalid("Invalid reference peer address"));
     }
     let phones = Phones::bind(Ipv4Addr::UNSPECIFIED.into(), callback.into()).await?;
-    let (sip, extensions) = phones.settings()?;
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let (sip, extensions) = phones.settings(&source)?;
     let config = Config::parse(
         include_str!("../../../../config/http.conf"),
         include_str!("../../../../config/ari.conf"),
@@ -200,7 +277,7 @@ async fn compare(path: CallPath) -> Result<(), ControlError> {
         reference.install(&sip, extensions.as_bytes()).await?;
         let task = tokio::spawn(async move {
             Wait::Scenario
-                .bounded(phones.exercise(&config, SocketAddr::new(server.into(), 5060), path))
+                .bounded(phones.exercise(&config, SocketAddr::new(server.into(), 5060), path, 404))
                 .await
                 .map_err(failure)?
         });

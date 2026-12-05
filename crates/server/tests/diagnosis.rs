@@ -70,16 +70,27 @@ async fn diagnosis_follows_dialplan_and_live_call_identity_with_read_only_creden
         let verified = capabilities["verified_call_paths"]
             .as_array()
             .ok_or(ControlError::Invalid("Missing call paths"))?;
-        let browser = verified
-            .iter()
-            .find(|profile| profile["path"] == "webrtc_application")
-            .ok_or(ControlError::Invalid("Missing verified browser call"))?;
-        assert_eq!(browser["codec"], "PCMU");
-        assert_eq!(browser["media"], "DTLS-SRTP");
-        assert_eq!(browser["signaling"], "SIP over WebSocket");
-        assert!(browser["conditions"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty()));
+        for (name, route) in [
+            (
+                "webrtc_application",
+                "Two registered endpoints in a Stasis mixing bridge",
+            ),
+            (
+                "webrtc_registered_extensions",
+                "Direct calls to extensions 101 and 102",
+            ),
+        ] {
+            let browser = verified
+                .iter()
+                .find(|profile| profile["path"] == name)
+                .ok_or(ControlError::Invalid("Missing verified browser call path"))?;
+            assert_eq!(browser["codec"], "PCMU");
+            assert_eq!(browser["media"], "DTLS-SRTP");
+            assert_eq!(browser["signaling"], "SIP over WebSocket");
+            assert!(browser["conditions"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|value| value == route)));
+        }
         for name in [
             "registered_extensions",
             "incoming_sip_trunk",

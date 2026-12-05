@@ -66,6 +66,8 @@ fn project(root: &Path) -> Result<(), std::io::Error> {
         "config/pjsip.conf",
         "config/rtp.conf",
         "config/extensions.conf",
+        "config/test-line-pjsip.conf",
+        "config/test-line-extensions.conf",
     ] {
         write(root, path, b"fixture")?;
     }

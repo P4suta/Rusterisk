@@ -101,7 +101,7 @@ fn unix_server_archives_preserve_owned_bytes_and_reproducible_regular_file_metad
         let root = ArchiveRoot::new(payload.name().root()).map_err(io::Error::other)?;
         let archive = read_regular_gzip(Cursor::new(&first), &root, ArchiveLimits::SERVER)
             .map_err(io::Error::other)?;
-        assert_eq!(archive.files().len(), 10);
+        assert_eq!(archive.files().len(), 12);
         for ((expected_path, expected), actual) in payload.files().zip(archive.files()) {
             assert_eq!(actual.path().as_str(), expected_path);
             assert_eq!(actual.bytes(), expected);
@@ -127,7 +127,7 @@ fn unix_server_archives_preserve_owned_bytes_and_reproducible_regular_file_metad
             assert_eq!(entry.header().mode()?, if binary { 0o755 } else { 0o644 });
             io::copy(&mut entry, &mut io::sink())?;
         }
-        assert_eq!(count, 10);
+        assert_eq!(count, 12);
     }
     Ok(())
 }
@@ -183,7 +183,7 @@ fn server_binary_limits_preserve_the_smaller_sdk_archive_profile() -> io::Result
             .map_err(io::Error::other)?
             .files()
             .len(),
-        10
+        12
     );
     Ok(())
 }

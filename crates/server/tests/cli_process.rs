@@ -4,6 +4,8 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+#[path = "cli_process/explain.rs"]
+mod explain;
 #[path = "cli_process/music.rs"]
 mod music;
 #[path = "cli_process/startup.rs"]
@@ -129,5 +131,63 @@ fn configuration_validation_reads_optional_media_settings() -> Result<(), io::Er
     let invalid = run(directory.path(), &arguments)?;
     assert_eq!(invalid.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("chan_websocket.conf:2"));
+    Ok(())
+}
+
+#[test]
+fn configuration_inputs_have_the_same_file_diagnostics_on_check_and_startup() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let settings = directory.path().join("config");
+    std::fs::create_dir(&settings)?;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let required = [
+        "http.conf",
+        "ari.conf",
+        "pjsip.conf",
+        "rtp.conf",
+        "extensions.conf",
+    ];
+    for file in required {
+        std::fs::copy(source.join(file), settings.join(file))?;
+    }
+    let check = [OsStr::new("--check-config")];
+    assert_eq!(
+        run(directory.path(), &check)?.stdout,
+        b"Configuration valid.\n"
+    );
+    for file in required.into_iter().chain([
+        "chan_websocket.conf",
+        "websocket_client.conf",
+        "musiconhold.conf",
+    ]) {
+        let path = settings.join(file);
+        if required.contains(&file) {
+            std::fs::remove_file(&path)?;
+            let missing = run(directory.path(), &check)?;
+            assert_eq!(missing.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&missing.stderr).contains(&format!("{file}:0:")));
+            assert_eq!(run(directory.path(), &[])?.stderr, missing.stderr);
+        }
+        std::fs::create_dir(&path)?;
+        let invalid = run(directory.path(), &check)?;
+        assert_eq!(invalid.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&invalid.stderr).contains(&format!(
+            "{file}:0: configuration input must be a regular file"
+        )));
+        assert_eq!(run(directory.path(), &[])?.stderr, invalid.stderr);
+        std::fs::remove_dir(&path)?;
+        if required.contains(&file) {
+            std::fs::copy(source.join(file), path)?;
+        }
+    }
+    std::fs::write(
+        settings.join("musiconhold.conf"),
+        vec![b' '; 1024 * 1024 + 1],
+    )?;
+    let oversized = run(directory.path(), &check)?;
+    assert_eq!(oversized.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&oversized.stderr)
+        .contains("musiconhold.conf:0: file exceeds 1 MiB"));
+    assert_eq!(run(directory.path(), &[])?.stderr, oversized.stderr);
     Ok(())
 }

@@ -13,14 +13,13 @@ use rusterisk_config::{Auth, Config};
 use rusterisk_media::{AudioFormat, RtpSender};
 use rusterisk_server::ControlError;
 use rusterisk_sip::Session;
-use rusterisk_test_support::Wait;
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
     path::Path,
 };
 
-async fn dialog_request(
+pub(super) async fn dialog_request(
     phone: &Peer,
     target: SocketAddr,
     answer: &Response,
@@ -76,7 +75,7 @@ async fn a_hangup_waits_for_the_matching_final_response() -> Result<(), ControlE
     Ok(())
 }
 
-async fn bye_response(
+pub(super) async fn bye_response(
     signal: &tokio::net::UdpSocket,
     call_id: &str,
     sequence: u32,
@@ -109,6 +108,27 @@ pub(super) async fn call(
     callee: &Peer,
     expected_user: &str,
 ) -> Result<(), ControlError> {
+    call_during(
+        target,
+        caller,
+        (&account.username, account.password.expose()),
+        number,
+        callee,
+        expected_user,
+        async |_| Ok(()),
+    )
+    .await
+}
+
+pub(super) async fn call_during(
+    target: SocketAddr,
+    caller: &Peer,
+    (username, password): (&str, &str),
+    number: &str,
+    callee: &Peer,
+    expected_user: &str,
+    connected: impl AsyncFnOnce(String) -> Result<(), ControlError>,
+) -> Result<(), ControlError> {
     start_invitation_as(
         &caller.signal,
         target,
@@ -116,11 +136,11 @@ pub(super) async fn call(
         caller.media()?,
         Invitation {
             extension: number,
-            call_id: number,
+            call_id: &uuid::Uuid::new_v4().to_string(),
             from_tag: "calling-phone",
         },
-        &account.username,
-        account.password.expose(),
+        username,
+        password,
     )
     .await
     .map_err(|error| failure(format!("INVITE {number} authentication: {error}")))?;
@@ -136,7 +156,7 @@ pub(super) async fn call(
         Ok(answer)
     };
     let callee_answer = async {
-        let (media, _, ack) = answer_dialog_at(
+        let (media, dialog, ack) = answer_dialog_at(
             &callee.signal,
             callee.contact()?,
             callee.media()?,
@@ -144,9 +164,9 @@ pub(super) async fn call(
         )
         .await?;
         acknowledge(&callee.signal, &ack).await?;
-        Ok(media)
+        Ok((media, dialog))
     };
-    let (answer, remote) = tokio::try_join!(caller_answer, callee_answer)
+    let (answer, (remote, dialog)) = tokio::try_join!(caller_answer, callee_answer)
         .map_err(|error| failure(format!("INVITE {number} answer: {error}")))?;
     let session = Session::parse(
         std::str::from_utf8(&answer.body).map_err(failure)?,
@@ -168,6 +188,7 @@ pub(super) async fn call(
     exchange(&mut left, &mut right, (-7000, 4000))
         .await
         .map_err(|error| failure(format!("RTP {number}: {error}")))?;
+    connected(dialog).await?;
     recover_after_reordered_audio(&mut left, &mut right).await?;
     let branch = dialog_request(caller, target, &answer, Method::Bye, 3).await?;
     let call_id = answer.call_id_header().map_err(failure)?.value();
@@ -216,34 +237,37 @@ async fn recover_after_reordered_audio(
     exchange(left, right, (8000, -3000)).await
 }
 
+#[derive(Clone, Copy)]
+enum NativeTrial {
+    Calls(CallPath),
+    Cutover,
+    CrossedAnswers,
+}
+
 async fn exercise(
     phones: Phones,
     config: &Config,
     target: SocketAddr,
     management: SocketAddr,
-    path: CallPath,
+    trial: NativeTrial,
+    directory: &Path,
 ) -> Result<(), ControlError> {
-    phones.exercise(config, target, path).await?;
     let user = config
         .users
         .first()
         .ok_or(ControlError::Invalid("Missing management account"))?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Wait::Io.duration())
-        .build()
-        .map_err(failure)?;
-    let channels: Vec<rusterisk_api::Channel> = client
-        .get(format!("http://{management}/ari/channels"))
-        .basic_auth(&user.name, Some(user.password.expose()))
-        .send()
-        .await
-        .map_err(failure)?
-        .error_for_status()
-        .map_err(failure)?
-        .json()
-        .await
-        .map_err(failure)?;
+    let client = rusterisk_client::Client::new(
+        &format!("http://{management}"),
+        &user.name,
+        user.password.expose(),
+    )
+    .map_err(failure)?;
+    match trial {
+        NativeTrial::Calls(path) => phones.exercise(config, target, path, 603).await?,
+        NativeTrial::Cutover => phones.cutover(config, target, directory, &client).await?,
+        NativeTrial::CrossedAnswers => phones.crossed_answers(config, target).await?,
+    }
+    let channels = client.channels().await.map_err(failure)?;
     if !channels.is_empty() {
         return Err(ControlError::Invalid("Call channels survived hangup"));
     }
@@ -256,10 +280,26 @@ async fn two_registered_phones_exchange_audio_on_the_shipped_extensions() -> Res
     native(CallPath::RegisteredExtensions).await
 }
 
+#[tokio::test]
+async fn two_desks_answering_the_same_trunk_call_leave_one_media_peer() -> Result<(), ControlError>
+{
+    run_native(NativeTrial::CrossedAnswers).await
+}
+
+#[tokio::test]
+async fn a_test_number_can_cut_over_and_roll_back_while_the_original_call_carries_audio(
+) -> Result<(), ControlError> {
+    run_native(NativeTrial::Cutover).await
+}
+
 pub(super) async fn native(path: CallPath) -> Result<(), ControlError> {
+    run_native(NativeTrial::Calls(path)).await
+}
+
+async fn run_native(trial: NativeTrial) -> Result<(), ControlError> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
     run(
-        path,
+        trial,
         &source,
         Path::new(env!("CARGO_BIN_EXE_rusterisk")),
         None,
@@ -272,7 +312,7 @@ async fn packaged(root: &Path) -> Result<(), ControlError> {
     let executable = |name: &str| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let cli = executable("rusterisk-cli");
     run(
-        CallPath::RegisteredExtensions,
+        NativeTrial::Calls(CallPath::RegisteredExtensions),
         &root.join("config"),
         &executable("rusterisk"),
         Some(cli),
@@ -281,7 +321,7 @@ async fn packaged(root: &Path) -> Result<(), ControlError> {
 }
 
 async fn run(
-    path: CallPath,
+    trial: NativeTrial,
     source: &Path,
     binary: &Path,
     cli: Option<std::path::PathBuf>,
@@ -295,12 +335,14 @@ async fn run(
     for name in ["ari.conf", "rtp.conf"] {
         fs::copy(source.join(name), settings.join(name)).map_err(failure)?;
     }
-    let (sip, extensions) = match path {
-        CallPath::RegisteredExtensions => (
+    let (sip, extensions) = match trial {
+        NativeTrial::Calls(CallPath::RegisteredExtensions) => (
             fs::read_to_string(source.join("pjsip.conf")).map_err(failure)?,
             fs::read_to_string(source.join("extensions.conf")).map_err(failure)?,
         ),
-        CallPath::IncomingTrunk | CallPath::OutgoingTrunk => phones.settings()?,
+        NativeTrial::Calls(CallPath::IncomingTrunk | CallPath::OutgoingTrunk)
+        | NativeTrial::Cutover
+        | NativeTrial::CrossedAnswers => phones.settings(source)?,
     };
     fs::write(settings.join("extensions.conf"), extensions).map_err(failure)?;
     let address = config
@@ -341,7 +383,7 @@ async fn run(
         result = server
             .supervise(async {
                 let config = loaded.insert(Config::load(&settings).map_err(failure)?);
-                exercise(phones, config, target, management, path).await?;
+                exercise(phones, config, target, management, trial, &settings).await?;
                 if let Some(cli) = cli.as_deref() {
                     check_cli(cli, config, management).await?;
                 }

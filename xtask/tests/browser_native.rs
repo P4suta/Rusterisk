@@ -7,6 +7,7 @@ fn array<const N: usize>(values: [Value; N]) -> Value {
 
 fn report(executed: bool) -> Value {
     let titles = [
+        ("calls.spec.ts", "direct calls to both browser extensions exchange both tones"),
         ("calls.spec.ts", "actual outgoing and incoming browser calls exchange known audio and save a recording"),
         ("calls.spec.ts", "cancelling or disconnecting during native capture releases late tracks and preserves reconnect"),
         ("layout.spec.ts", "browser controls preserve monochrome reading, keyboard focus, targets, reflow, enlarged text, and spacing"),
@@ -26,7 +27,7 @@ fn report(executed: bool) -> Value {
         "config": { "version": "1.65.1", "workers": 1, "forbidOnly": true, "fullyParallel": false, "globalTimeout": 120000, "projects": projects, "filteredProjects": filtered_projects },
         "suites": suites,
         "errors": [],
-        "stats": { "duration": 1000, "expected": if executed { 4 } else { 0 }, "skipped": if executed { 0 } else { 4 }, "unexpected": 0, "flaky": 0 },
+        "stats": { "duration": 1000, "expected": if executed { titles.len() } else { 0 }, "skipped": if executed { 0 } else { titles.len() }, "unexpected": 0, "flaky": 0 },
     })
 }
 
@@ -38,7 +39,7 @@ fn browser_native_reports_require_complete_single_attempt_execution_without_skip
     assert_eq!(
         validate_execution(&serde_json::to_vec(&report(true))?, &inventory)
             .map_err(std::io::Error::other)?,
-        4
+        5
     );
     for pointer in [
         "/config/workers",
@@ -112,5 +113,13 @@ fn browser_native_reports_require_complete_single_attempt_execution_without_skip
             "{pointer}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_browser_inventory_requires_direct_dialing() -> std::io::Result<()> {
+    let mut inventory = report(false);
+    inventory["suites"][0]["specs"][0]["title"] = json!("an unrelated passing call");
+    assert!(validate_inventory(&serde_json::to_vec(&inventory)?).is_err());
     Ok(())
 }

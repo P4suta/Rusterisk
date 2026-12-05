@@ -3,7 +3,10 @@ use rsipstack::sip::{headers::untyped::ToTypedHeader, HeadersExt, Method, Reques
 use rusterisk_server::rtp::SocketPair;
 use rusterisk_server::ControlError;
 use rusterisk_test_support::Wait;
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use std::{
+    collections::BTreeSet,
+    net::{Ipv4Addr, SocketAddr},
+};
 use tokio::net::UdpSocket;
 
 async fn request(socket: &UdpSocket) -> Result<Request, ControlError> {
@@ -133,9 +136,10 @@ async fn direction_updates_replace_the_actual_ack_branch_for_each_transaction(
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(failure)?;
-    let audio = SocketPair::bind(Ipv4Addr::LOCALHOST.into(), 0, 0).map_err(failure)?;
+    let audio = SocketPair::bind(Ipv4Addr::UNSPECIFIED.into(), 0, 0).map_err(failure)?;
     let local = client.local_addr().map_err(failure)?;
     let target = server.local_addr().map_err(failure)?;
+    let advertised = SocketAddr::new(local.ip(), audio.local_addr().map_err(failure)?.port());
     let addresses = [
         local,
         target,
@@ -149,7 +153,11 @@ async fn direction_updates_replace_the_actual_ack_branch_for_each_transaction(
             let mut packets = Vec::with_capacity(4);
             for _ in 0..2 {
                 let invite = request(&server).await?;
+                let offer = rusterisk_sip::Session::parse(std::str::from_utf8(&invite.body).map_err(failure)?, &[rusterisk_config::Codec::Pcmu]).map_err(failure)?;
+                assert_eq!(offer.remote, advertised);
                 let response = format!("SIP/2.0 200 OK\r\nVia: {}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {}\r\nContent-Length: 0\r\n\r\n", invite.top_via_header().map_err(failure)?.value(), invite.from_header().map_err(failure)?.value(), invite.to_header().map_err(failure)?.value(), invite.call_id_header().map_err(failure)?.value(), invite.cseq_header().map_err(failure)?.value());
+                let trying = response.replacen("200 OK", "100 Trying", 1);
+                server.send_to(trying.as_bytes(), local).await.map_err(failure)?;
                 server.send_to(response.as_bytes(), local).await.map_err(failure)?;
                 packets.push(invite);
                 packets.push(request(&server).await?);
@@ -158,7 +166,7 @@ async fn direction_updates_replace_the_actual_ack_branch_for_each_transaction(
         };
         let outgoing = async {
             for (sequence, version, direction) in [(1, 2, "sendonly"), (2, 3, "sendrecv")] {
-                update_direction(&client, target, &ack, &audio, sequence, version, direction).await?;
+                update_direction(&client, target, &ack, advertised, sequence, version, direction).await?;
             }
             Ok::<_, ControlError>(())
         };

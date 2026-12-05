@@ -39,7 +39,6 @@ mod observed_channel;
 pub(crate) use diagnosis::Target as DiagnosisTarget;
 mod recording_admission;
 mod reload;
-pub(crate) use reload::load_startup_configuration;
 mod stored_recordings;
 #[cfg(test)]
 mod transfer_tests;

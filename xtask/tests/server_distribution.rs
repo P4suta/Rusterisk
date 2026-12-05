@@ -61,7 +61,9 @@ fn server_candidates_bind_five_native_targets_to_the_expected_archive_and_execut
                 "config/ari.conf",
                 "config/pjsip.conf",
                 "config/rtp.conf",
-                "config/extensions.conf"
+                "config/extensions.conf",
+                "config/test-line-pjsip.conf",
+                "config/test-line-extensions.conf",
             ]
         );
     }

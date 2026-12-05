@@ -63,34 +63,69 @@ impl Control {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        let mut result = RouteDiagnosis {
+        let routes = &self.settings.get(self.settings.current())?.routes;
+        let trace = RouteTrace::from_priority(routes, &context, &extension, 1);
+        let destinations = trace
+            .targets
+            .iter()
+            .map(|target| {
+                let endpoint = target
+                    .as_deref()
+                    .and_then(|target| endpoint_resource(target).ok());
+                self.endpoints.diagnose(endpoint)
+            })
+            .collect();
+        Ok(RouteDiagnosis {
             context,
             extension,
             channels,
+            steps: trace.steps,
+            disposition: trace.disposition,
+            application: trace.application,
+            destinations,
+        })
+    }
+}
+
+struct RouteTrace {
+    steps: Vec<RouteStep>,
+    disposition: Disposition,
+    application: Option<String>,
+    targets: Vec<Option<String>>,
+}
+
+impl RouteTrace {
+    fn from_priority(
+        routes: &rusterisk_config::CompiledDialplan,
+        context: &str,
+        extension: &str,
+        priority: u16,
+    ) -> Self {
+        let mut trace = Self {
             steps: Vec::new(),
             disposition: Disposition::Missing,
             application: None,
-            destinations: Vec::new(),
+            targets: Vec::new(),
         };
-        let routes = &self.settings.get(self.settings.current())?.routes;
-        result.disposition = self
-            .trace_route(routes, &mut result)
+        trace.disposition = trace
+            .follow(routes, context, extension, priority)
             .unwrap_or(Disposition::Limit);
-        Ok(result)
+        trace
     }
 
-    fn trace_route(
-        &self,
+    fn follow(
+        &mut self,
         routes: &rusterisk_config::CompiledDialplan,
-        result: &mut RouteDiagnosis,
+        context: &str,
+        extension: &str,
+        mut priority: u16,
     ) -> Result<Disposition, ExpansionLimit> {
-        let mut site = result.context.clone();
-        let mut number = result.extension.clone();
-        let mut priority = 1;
+        let mut site = context.to_owned();
+        let mut number = extension.to_owned();
         let mut seen = BTreeSet::new();
         Ok(loop {
             let Some(index) = routes.position(&site, &number, priority) else {
-                break if result.steps.is_empty() {
+                break if self.steps.is_empty() {
                     Disposition::Missing
                 } else {
                     Disposition::End
@@ -114,7 +149,7 @@ impl Control {
                 Application::Goto { .. } => "Goto",
                 Application::Hangup => "Hangup",
             };
-            result.steps.push(RouteStep {
+            self.steps.push(RouteStep {
                 context: site.clone(),
                 pattern: step.extension.clone(),
                 priority,
@@ -122,16 +157,12 @@ impl Control {
             });
             match &step.application {
                 Application::Stasis { application, .. } => {
-                    result.application = resolve(application, &number)?;
+                    self.application = resolve(application, &number)?;
                     break Disposition::Stasis;
                 }
                 Application::Dial { destinations, .. } => {
                     for destination in destinations {
-                        let target = resolve(destination, &number)?;
-                        let endpoint = target
-                            .as_deref()
-                            .and_then(|target| endpoint_resource(target).ok());
-                        result.destinations.push(self.endpoints.diagnose(endpoint));
+                        self.targets.push(resolve(destination, &number)?);
                     }
                     break Disposition::Dial;
                 }
@@ -167,6 +198,117 @@ impl Control {
             }
         })
     }
+}
+
+pub fn explain_migration(
+    report: rusterisk_config::MigrationReport,
+    mut output: impl std::io::Write,
+) -> std::io::Result<()> {
+    for point in report.points {
+        writeln!(
+            output,
+            "extensions.conf:{}  {}/{},{}  port unsupported {} application or arguments",
+            point.line,
+            point.context.escape_debug(),
+            point.extension.escape_debug(),
+            point.priority,
+            point.application.escape_debug()
+        )?;
+    }
+    if let Some(plan) = report.partial_dialplan {
+        write_dialplan(plan, true, output)?;
+    }
+    Ok(())
+}
+
+pub fn explain_dialplan(
+    plan: rusterisk_config::Dialplan,
+    output: impl std::io::Write,
+) -> std::io::Result<()> {
+    write_dialplan(plan, false, output)
+}
+
+fn write_dialplan(
+    plan: rusterisk_config::Dialplan,
+    partial: bool,
+    mut output: impl std::io::Write,
+) -> std::io::Result<()> {
+    let routes = plan.compile();
+    for start in &routes.program().steps {
+        if start.priority > 1 {
+            let Some(previous) =
+                routes.position(&start.context, &start.extension, start.priority - 1)
+            else {
+                continue;
+            };
+            let operation = match &routes.program().steps[usize::from(previous)].application {
+                Application::Dial { .. } => "Dial",
+                Application::Stasis { .. } => "Stasis",
+                Application::Answer
+                | Application::Goto { .. }
+                | Application::Hangup
+                | Application::NoOp(_)
+                | Application::Playback(_)
+                | Application::Set { .. }
+                | Application::Wait(_) => continue,
+            };
+            write!(output, "if {operation} returns: ")?;
+        }
+        write!(
+            output,
+            "{}/{}  ",
+            start.context.escape_debug(),
+            start.extension.escape_debug()
+        )?;
+        if start.extension.starts_with('_') {
+            writeln!(output, "pattern matched at call time")?;
+            continue;
+        }
+        let trace =
+            RouteTrace::from_priority(&routes, &start.context, &start.extension, start.priority);
+        if partial
+            && (matches!(trace.disposition, Disposition::Missing | Disposition::End)
+                || trace.steps.iter().any(|step| step.pattern.starts_with('_')))
+        {
+            writeln!(output, "route unresolved in partial dialplan")?;
+            continue;
+        }
+        for step in &trace.steps {
+            write!(
+                output,
+                "{}/{},{} {}  ",
+                step.context.escape_debug(),
+                step.pattern.escape_debug(),
+                step.priority,
+                step.operation
+            )?;
+        }
+        match trace.disposition {
+            Disposition::Dial => {
+                for target in &trace.targets {
+                    match target {
+                        Some(value) if endpoint_resource(value).is_ok() => {
+                            write!(output, " {}", value.escape_debug())?
+                        }
+                        Some(_) => write!(output, " invalid PJSIP destination")?,
+                        None => write!(output, " destination selected at call time")?,
+                    }
+                }
+            }
+            Disposition::Stasis => match trace.application {
+                Some(app) => write!(output, "application {}", app.escape_debug())?,
+                None => write!(output, "application selected at call time")?,
+            },
+            Disposition::Dynamic => write!(output, "destination selected at call time")?,
+            Disposition::Missing => write!(output, "missing priority")?,
+            Disposition::Loop => write!(output, "routing loop")?,
+            Disposition::Limit => write!(output, "route trace limit reached")?,
+            Disposition::End => write!(output, "end of route")?,
+            Disposition::Hangup => {}
+        }
+        writeln!(output)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

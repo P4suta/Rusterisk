@@ -226,7 +226,7 @@ fn windows_server_archives_use_deflate_and_preserve_owned_files_with_fixed_metad
     write_server_zip(&payload, &mut again)?;
     assert_eq!(bytes, again);
     let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(io::Error::other)?;
-    assert_eq!(archive.len(), 10);
+    assert_eq!(archive.len(), 12);
     let time = zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).map_err(io::Error::other)?;
     for (index, (path, expected)) in payload.files().enumerate() {
         let mut file = archive.by_index(index).map_err(io::Error::other)?;
