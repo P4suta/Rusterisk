@@ -77,6 +77,7 @@ Run `rusterisk-cli recordings archive NAME --output-dir DIR` with write access t
 The command saves the `.wav` file and publication metadata, reads back the audio to verify its SHA-256 digest, and releases the matching server publication.
 After a connection failure, repeat the command with the same directory.
 If the server has replaced the recording, the saved generation protects the replacement.
+Before archiving, restrict write access to the recording directory to the server and upgraded standalone writers.
 
 ## Diagnose routing and media
 

@@ -65,12 +65,15 @@ Back up the entire `config` directory and the entire directory selected by `--da
 Keep the SQLite database, recording files, and pending recording stages together.
 Unpack the new package into a fresh directory.
 Copy the backed-up configuration and data into the directory.
+Grant write access to the new data directory only to accounts running upgraded software.
+If legacy writers must stay in service, run them under separate accounts and give them separate data directories.
 Validate the copied configuration with `--check-config`.
 Start the new server with the copied data.
 Startup recovers active calls and unfinished recording operations before serving requests.
 The first upgrade imports legacy recording stages.
 Upgrade every standalone writer before letting it open the migrated directory.
 Older writers can leave unfinished recordings outside the recovery journal.
+They can also replace published audio without changing its archive generation.
 After startup, the server compares published recordings with the catalog in small batches.
 To restore a backup, stop the server and all writers, then start the matching server and writers with a fresh copy of both backed-up directories.
 

@@ -169,6 +169,8 @@ Restart recovery marks previous active calls interrupted and repairs incomplete 
 Recording replacement, append, and copying preserve existing completed files until publication.
 Before catalog reconciliation reaches a recording, the first archive read assigns its generation.
 Releasing the server copy requires write access and the matching generation.
+Archive generations cover publications made through the current storage adapter.
+Direct filesystem writes and legacy recorders can replace audio without updating its generation.
 A process test verifies recovered audio and interrupted call history after forcibly stopping and restarting the server.
 
 ## Verification status
