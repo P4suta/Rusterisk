@@ -13,7 +13,6 @@ use rusterisk_config::{Auth, Config};
 use rusterisk_media::{AudioFormat, RtpSender};
 use rusterisk_server::ControlError;
 use rusterisk_sip::Session;
-use rusterisk_test_support::Wait;
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
@@ -238,34 +237,35 @@ async fn recover_after_reordered_audio(
     exchange(left, right, (8000, -3000)).await
 }
 
+#[derive(Clone, Copy)]
+enum NativeTrial {
+    Calls(CallPath),
+    Cutover,
+}
+
 async fn exercise(
     phones: Phones,
     config: &Config,
     target: SocketAddr,
     management: SocketAddr,
-    path: CallPath,
+    trial: NativeTrial,
+    directory: &Path,
 ) -> Result<(), ControlError> {
-    phones.exercise(config, target, path).await?;
     let user = config
         .users
         .first()
         .ok_or(ControlError::Invalid("Missing management account"))?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Wait::Io.duration())
-        .build()
-        .map_err(failure)?;
-    let channels: Vec<rusterisk_api::Channel> = client
-        .get(format!("http://{management}/ari/channels"))
-        .basic_auth(&user.name, Some(user.password.expose()))
-        .send()
-        .await
-        .map_err(failure)?
-        .error_for_status()
-        .map_err(failure)?
-        .json()
-        .await
-        .map_err(failure)?;
+    let client = rusterisk_client::Client::new(
+        &format!("http://{management}"),
+        &user.name,
+        user.password.expose(),
+    )
+    .map_err(failure)?;
+    match trial {
+        NativeTrial::Calls(path) => phones.exercise(config, target, path).await?,
+        NativeTrial::Cutover => phones.cutover(config, target, directory, &client).await?,
+    }
+    let channels = client.channels().await.map_err(failure)?;
     if !channels.is_empty() {
         return Err(ControlError::Invalid("Call channels survived hangup"));
     }
@@ -278,10 +278,20 @@ async fn two_registered_phones_exchange_audio_on_the_shipped_extensions() -> Res
     native(CallPath::RegisteredExtensions).await
 }
 
+#[tokio::test]
+async fn a_test_number_can_cut_over_and_roll_back_while_the_original_call_carries_audio(
+) -> Result<(), ControlError> {
+    run_native(NativeTrial::Cutover).await
+}
+
 pub(super) async fn native(path: CallPath) -> Result<(), ControlError> {
+    run_native(NativeTrial::Calls(path)).await
+}
+
+async fn run_native(trial: NativeTrial) -> Result<(), ControlError> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
     run(
-        path,
+        trial,
         &source,
         Path::new(env!("CARGO_BIN_EXE_rusterisk")),
         None,
@@ -294,7 +304,7 @@ async fn packaged(root: &Path) -> Result<(), ControlError> {
     let executable = |name: &str| bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let cli = executable("rusterisk-cli");
     run(
-        CallPath::RegisteredExtensions,
+        NativeTrial::Calls(CallPath::RegisteredExtensions),
         &root.join("config"),
         &executable("rusterisk"),
         Some(cli),
@@ -303,7 +313,7 @@ async fn packaged(root: &Path) -> Result<(), ControlError> {
 }
 
 async fn run(
-    path: CallPath,
+    trial: NativeTrial,
     source: &Path,
     binary: &Path,
     cli: Option<std::path::PathBuf>,
@@ -317,12 +327,13 @@ async fn run(
     for name in ["ari.conf", "rtp.conf"] {
         fs::copy(source.join(name), settings.join(name)).map_err(failure)?;
     }
-    let (sip, extensions) = match path {
-        CallPath::RegisteredExtensions => (
+    let (sip, extensions) = match trial {
+        NativeTrial::Calls(CallPath::RegisteredExtensions) => (
             fs::read_to_string(source.join("pjsip.conf")).map_err(failure)?,
             fs::read_to_string(source.join("extensions.conf")).map_err(failure)?,
         ),
-        CallPath::IncomingTrunk | CallPath::OutgoingTrunk => phones.settings(source)?,
+        NativeTrial::Calls(CallPath::IncomingTrunk | CallPath::OutgoingTrunk)
+        | NativeTrial::Cutover => phones.settings(source)?,
     };
     fs::write(settings.join("extensions.conf"), extensions).map_err(failure)?;
     let address = config
@@ -363,7 +374,7 @@ async fn run(
         result = server
             .supervise(async {
                 let config = loaded.insert(Config::load(&settings).map_err(failure)?);
-                exercise(phones, config, target, management, path).await?;
+                exercise(phones, config, target, management, trial, &settings).await?;
                 if let Some(cli) = cli.as_deref() {
                     check_cli(cli, config, management).await?;
                 }

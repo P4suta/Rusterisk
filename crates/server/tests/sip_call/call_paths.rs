@@ -15,6 +15,9 @@ use std::{
 
 use rusterisk_server::ControlError;
 
+#[path = "number_cutover.rs"]
+mod number_cutover;
+
 #[derive(Clone, Copy)]
 pub(super) enum CallPath {
     RegisteredExtensions,
@@ -54,6 +57,34 @@ pub(super) struct Phones {
     alice: Peer,
     bob: Peer,
     gateway: Peer,
+}
+
+fn account<'a>(config: &'a Config, name: &str) -> Result<&'a Auth, ControlError> {
+    config
+        .auth
+        .iter()
+        .find(|entry| entry.username == name)
+        .ok_or(ControlError::Invalid("Missing SIP fixture account"))
+}
+
+async fn contact(
+    phone: &Peer,
+    account: &Auth,
+    target: SocketAddr,
+    expires: u32,
+) -> Result<(), ControlError> {
+    let contacts = register(
+        &phone.signal,
+        target,
+        phone.contact()?,
+        &account.username,
+        account.password.expose(),
+        1,
+        expires,
+    )
+    .await?;
+    assert_eq!(contacts, usize::from(expires != 0));
+    Ok(())
 }
 
 impl Phones {
@@ -97,16 +128,7 @@ impl Phones {
             (&self.alice, alice, &self.bob, "bob"),
             (&self.bob, bob, &self.alice, "alice"),
         ] {
-            let cancelled = async {
-                let (invite, peer) =
-                    super::late_answer::receive(&other.signal, rsipstack::sip::Method::Invite)
-                        .await?;
-                assert_eq!(
-                    invite.uri.auth.as_ref().map(|auth| auth.user.as_str()),
-                    Some(other_name)
-                );
-                super::late_answer::ringing(other, &invite, peer).await
-            };
+            let cancelled = super::test_line::ring_until_cancelled(other, other_name);
             tokio::try_join!(
                 cancelled,
                 super::loopback_extensions::call_during(
@@ -134,31 +156,10 @@ impl Phones {
         target: SocketAddr,
         path: CallPath,
     ) -> Result<(), ControlError> {
-        let account = |name: &str| -> Result<&Auth, ControlError> {
-            config
-                .auth
-                .iter()
-                .find(|entry| entry.username == name)
-                .ok_or(ControlError::Invalid("Missing SIP fixture account"))
-        };
-        let alice = account("alice")?;
-        let bob = account("bob")?;
-        for (serial, phone, auth) in [(1, &self.alice, alice), (2, &self.bob, bob)] {
-            let count = register(
-                &phone.signal,
-                target,
-                phone.contact()?,
-                &auth.username,
-                auth.password.expose(),
-                serial,
-                300,
-            )
-            .await?;
-            if count != 1 {
-                return Err(ControlError::Invalid(
-                    "Expected one registered phone contact",
-                ));
-            }
+        let alice = account(config, "alice")?;
+        let bob = account(config, "bob")?;
+        for (phone, auth) in [(&self.alice, alice), (&self.bob, bob)] {
+            contact(phone, auth, target, 300).await?;
         }
         let call_result = async {
             match path {
@@ -167,7 +168,7 @@ impl Phones {
                     call(target, &self.bob, bob, "101", &self.alice, "alice").await
                 }
                 CallPath::IncomingTrunk => {
-                    self.incoming_line(target, account("gateway")?, alice, bob)
+                    self.incoming_line(target, account(config, "gateway")?, alice, bob)
                         .await
                 }
                 CallPath::OutgoingTrunk => {
@@ -177,25 +178,8 @@ impl Phones {
         }
         .await;
         let mut result = call_result;
-        for (serial, phone, auth) in [(3, &self.alice, alice), (4, &self.bob, bob)] {
-            let cleared = register(
-                &phone.signal,
-                target,
-                phone.contact()?,
-                &auth.username,
-                auth.password.expose(),
-                serial,
-                0,
-            )
-            .await
-            .and_then(|count| {
-                if count == 0 {
-                    Ok(())
-                } else {
-                    Err(ControlError::Invalid("Registered contact survived removal"))
-                }
-            });
-            result = combine(result, cleared);
+        for (phone, auth) in [(&self.alice, alice), (&self.bob, bob)] {
+            result = combine(result, contact(phone, auth, target, 0).await);
         }
         result
     }

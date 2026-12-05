@@ -57,6 +57,15 @@ async fn invite(
     Ok(call_id)
 }
 
+pub(super) async fn ring_until_cancelled(desk: &Peer, expected: &str) -> Result<(), ControlError> {
+    let (invite, target) = late_answer::receive(&desk.signal, Method::Invite).await?;
+    assert_eq!(
+        invite.uri.auth.as_ref().map(|auth| auth.user.as_str()),
+        Some(expected)
+    );
+    late_answer::ringing(desk, &invite, target).await
+}
+
 pub(super) async fn unavailable_consultation(
     target: SocketAddr,
     desk: &Peer,
