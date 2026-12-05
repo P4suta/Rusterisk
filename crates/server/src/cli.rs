@@ -10,6 +10,7 @@ pub enum Command {
         username: String,
     },
     Check {
+        explain: bool,
         directory: PathBuf,
         data_directory: PathBuf,
     },
@@ -23,6 +24,7 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CliError {
     UnknownOption,
+    ExplainRequiresCheck,
     InvalidLogLevel,
     MissingDirectory,
     DuplicateOption,
@@ -36,6 +38,7 @@ impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::UnknownOption => "Unknown option",
+            Self::ExplainRequiresCheck => "--explain requires --check-config",
             Self::InvalidLogLevel => "Select off, error, warn, info, debug, or trace",
             Self::MissingDirectory => "A directory path is required",
             Self::DuplicateOption => "Duplicate option",
@@ -80,6 +83,7 @@ impl Command {
         let mut directory = None;
         let mut data_directory = None;
         let mut mode = Mode::Run;
+        let mut explain = false;
         let mut log_level = None;
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
@@ -117,6 +121,8 @@ impl Command {
                         _ => return Err(CliError::InvalidLogLevel),
                     });
                 }
+                Some("--explain") if explain => return Err(CliError::DuplicateOption),
+                Some("--explain") => explain = true,
                 Some("--check-config") => match mode {
                     Mode::Run => mode = Mode::Check,
                     Mode::Check => return Err(CliError::DuplicateOption),
@@ -127,12 +133,14 @@ impl Command {
         let directory = directory.unwrap_or_else(|| PathBuf::from("config"));
         let data_directory = data_directory.unwrap_or_else(|| PathBuf::from("data"));
         Ok(match mode {
+            Mode::Run if explain => return Err(CliError::ExplainRequiresCheck),
             Mode::Run => Self::Run {
                 log_level: log_level.unwrap_or(tracing::level_filters::LevelFilter::INFO),
                 directory,
                 data_directory,
             },
             Mode::Check => Self::Check {
+                explain,
                 directory,
                 data_directory,
             },
@@ -156,4 +164,4 @@ impl Command {
     }
 }
 
-pub const HELP: &str = "Rusterisk call server.\n\nUsage: rusterisk [--config-dir PATH] [--data-dir PATH] [--check-config] [--log-level LEVEL]\n       rusterisk reload --server URL --username USER --password-stdin\n\n--config-dir PATH  Read Asterisk configuration from PATH (default: config).\n--data-dir PATH    Store calls and recordings in PATH (default: data).\n--log-level LEVEL  Set the maximum log level (default: info).\n--check-config     Validate configuration and exit.\n--server URL       Address the running server using HTTPS or loopback HTTP.\n--username USER    Authenticate reload with the current server user.\n--password-stdin   Read the current password from nonterminal standard input.\n-h, --help         Print usage and exit.\n-V, --version      Print the version and exit.\n";
+pub const HELP: &str = "Rusterisk call server.\n\nUsage: rusterisk [--config-dir PATH] [--data-dir PATH] [--check-config [--explain]] [--log-level LEVEL]\n       rusterisk reload --server URL --username USER --password-stdin\n\n--config-dir PATH  Read Asterisk configuration from PATH (default: config).\n--data-dir PATH    Store calls and recordings in PATH (default: data).\n--log-level LEVEL  Set the maximum log level (default: info).\n--check-config     Validate configuration and exit.\n--explain          Explain configured dialplan routes and migration work.\n--server URL       Address the running server using HTTPS or loopback HTTP.\n--username USER    Authenticate reload with the current server user.\n--password-stdin   Read the current password from nonterminal standard input.\n-h, --help         Print usage and exit.\n-V, --version      Print the version and exit.\n";

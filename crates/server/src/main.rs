@@ -150,6 +150,7 @@ fn execute(command: Command) -> Result<(), AppError> {
             Ok(())
         }
         Command::Check {
+            explain,
             directory,
             data_directory,
         } => {
@@ -161,6 +162,10 @@ fn execute(command: Command) -> Result<(), AppError> {
                 ))
                 .map_err(AppError::Control)?;
             println!("Configuration valid.");
+            if explain {
+                rusterisk_server::explain_dialplan(config.dialplan, io::stdout().lock())
+                    .map_err(AppError::Runtime)?;
+            }
             Ok(())
         }
         Command::Run {

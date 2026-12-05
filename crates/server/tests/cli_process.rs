@@ -4,6 +4,8 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+#[path = "cli_process/explain.rs"]
+mod explain;
 #[path = "cli_process/music.rs"]
 mod music;
 #[path = "cli_process/startup.rs"]
