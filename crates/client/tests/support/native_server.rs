@@ -7,7 +7,7 @@ fn failure(error: impl std::fmt::Display) -> Error {
     Error::Io(std::io::Error::other(error.to_string()))
 }
 
-fn combine(primary: Result<(), Error>, cleanup: Result<(), Error>) -> Result<(), Error> {
+pub(super) fn combine(primary: Result<(), Error>, cleanup: Result<(), Error>) -> Result<(), Error> {
     match (primary, cleanup) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
