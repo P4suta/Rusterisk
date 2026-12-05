@@ -66,7 +66,9 @@ Unpack the new package into a fresh directory.
 Copy the backed-up configuration and data into the directory.
 Validate the copied configuration with `--check-config`.
 Start the new server with the copied data.
-Startup reconciles interrupted calls and recordings before serving requests.
+Startup recovers active calls and unfinished recording operations before serving requests.
+The first upgrade imports legacy recording stages.
+After startup, the server compares published recordings with the catalog in small batches.
 To restore a backup, stop the server and start the matching package with a fresh copy of both backed-up directories.
 
 ## Verify a candidate

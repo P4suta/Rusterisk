@@ -171,7 +171,7 @@ fn upgrading_a_stopped_store_preserves_history_and_installs_the_recording_journa
         let database = rusqlite::Connection::open(&path)?;
         assert_eq!(
             database.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-            3
+            4
         );
         assert_eq!(
             database.query_row("SELECT count(*) FROM recording_operations", [], |row| row

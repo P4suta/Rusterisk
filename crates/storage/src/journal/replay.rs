@@ -1,9 +1,10 @@
-use super::{publish_catalog, unlink};
-use crate::{
-    header, read_header, recover, validate_name, StorageError, WaveReader, MAX_DIRECTORY_ENTRIES,
-    MAX_RECORDING,
+use super::{
+    action::{Action, Phase},
+    publish_catalog, unlink,
 };
+use crate::{header, read_header, recover, validate_name, StorageError, WaveReader, MAX_RECORDING};
 use rusqlite::Connection;
+use rusterisk_api::RecordingIfExists;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
@@ -18,7 +19,7 @@ struct Pending {
 }
 
 fn read_pending(connection: &Connection) -> Result<Vec<Pending>, StorageError> {
-    let mut query = connection.prepare("SELECT id,name,operation,phase,sample_rate,final_bytes FROM recording_operations ORDER BY id")?;
+    let mut query = connection.prepare("SELECT id,name,operation,phase,sample_rate,final_bytes FROM recording_operations ORDER BY id LIMIT 32")?;
     let rows = query
         .query_map([], |row| {
             Ok(Pending {
@@ -30,74 +31,88 @@ fn read_pending(connection: &Connection) -> Result<Vec<Pending>, StorageError> {
                 bytes: row.get(5)?,
             })
         })?
-        .take(MAX_DIRECTORY_ENTRIES + 1)
         .collect::<Result<Vec<_>, _>>()?;
-    if rows.len() > MAX_DIRECTORY_ENTRIES {
-        return Err(StorageError::Capacity);
-    }
     Ok(rows)
 }
 
 pub(crate) fn pending(connection: &mut Connection, directory: &Path) -> Result<(), StorageError> {
-    for entry in read_pending(connection)? {
-        validate_name(&entry.name)?;
-        let extension = match entry.operation.as_str() {
-            "delete" if entry.phase == "deleting" => {
-                unlink(connection, directory, &entry.name, entry.id)?;
-                continue;
-            }
-            "create" => "partial",
-            "overwrite" => "replacement",
-            "append" => "append",
-            "copy" => {
-                let stage = directory.join(format!("{}.copying", entry.name));
-                match entry.phase.as_str() {
-                    "writing" | "cancelling" => discard(connection, entry.id, &stage)?,
-                    "publishing" => {
-                        match publish_copy(&stage, entry.bytes.ok_or(StorageError::InvalidState)?) {
-                            Ok(()) => publish_catalog(connection, entry.id, "completed")?,
-                            Err(StorageError::Exists) => {
-                                super::mark_cancelling(connection, entry.id)?;
-                                discard(connection, entry.id, &stage)?;
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    _ => return Err(StorageError::InvalidState),
-                }
-                continue;
-            }
-            _ => return Err(StorageError::InvalidState),
-        };
-        let stage = directory.join(format!("{}.{extension}", entry.name));
-        let outcome = match entry.phase.as_str() {
-            "writing" => "interrupted",
-            "publishing" => "completed",
-            "cancelling" => {
-                discard(connection, entry.id, &stage)?;
-                continue;
-            }
-            _ => return Err(StorageError::InvalidState),
-        };
-        let (rate, bytes) = match (entry.rate, entry.bytes) {
-            (Some(rate), Some(bytes)) => (rate, bytes),
-            (None, None) if entry.phase == "writing" => {
-                let Some((rate, bytes)) = captured(&stage, extension == "append")? else {
-                    discard(connection, entry.id, &stage)?;
-                    continue;
-                };
-                connection.execute(
-                    "UPDATE recording_operations SET sample_rate=?2,final_bytes=?3 WHERE id=?1",
-                    (entry.id, rate, bytes),
-                )?;
-                (rate, bytes)
-            }
-            _ => return Err(StorageError::InvalidState),
-        };
-        publish(&stage, rate, bytes)?;
-        publish_catalog(connection, entry.id, outcome)?;
+    loop {
+        let rows = read_pending(connection)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for entry in rows {
+            replay(connection, directory, entry)?;
+        }
     }
-    Ok(())
+}
+
+fn replay(
+    connection: &mut Connection,
+    directory: &Path,
+    entry: Pending,
+) -> Result<(), StorageError> {
+    validate_name(&entry.name)?;
+    for extension in ["wav", "partial", "append", "replacement", "copying"] {
+        match std::fs::symlink_metadata(directory.join(format!("{}.{extension}", entry.name))) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(StorageError::InvalidName)
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let (extension, phase) = match Action::parse(&entry.operation, &entry.phase)? {
+        Action::Delete => return unlink(connection, directory, &entry.name, entry.id),
+        Action::Capture(policy, phase) => (
+            match policy {
+                RecordingIfExists::Fail => "partial",
+                RecordingIfExists::Overwrite => "replacement",
+                RecordingIfExists::Append => "append",
+            },
+            phase,
+        ),
+        Action::Copy(phase) => {
+            let stage = directory.join(format!("{}.copying", entry.name));
+            match phase {
+                Phase::Writing | Phase::Cancelling => discard(connection, entry.id, &stage)?,
+                Phase::Publishing => {
+                    match publish_copy(&stage, entry.bytes.ok_or(StorageError::InvalidState)?) {
+                        Ok(()) => publish_catalog(connection, entry.id, "completed")?,
+                        Err(StorageError::Exists) => {
+                            super::mark_cancelling(connection, entry.id)?;
+                            discard(connection, entry.id, &stage)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            return Ok(());
+        }
+    };
+    let stage = directory.join(format!("{}.{extension}", entry.name));
+    let outcome = match phase {
+        Phase::Writing => "interrupted",
+        Phase::Publishing => "completed",
+        Phase::Cancelling => return discard(connection, entry.id, &stage),
+    };
+    let (rate, bytes) = match (entry.rate, entry.bytes) {
+        (Some(rate), Some(bytes)) => (rate, bytes),
+        (None, None) if phase == Phase::Writing => {
+            let Some((rate, bytes)) = captured(&stage, extension == "append")? else {
+                return discard(connection, entry.id, &stage);
+            };
+            connection.execute(
+                "UPDATE recording_operations SET sample_rate=?2,final_bytes=?3 WHERE id=?1",
+                (entry.id, rate, bytes),
+            )?;
+            (rate, bytes)
+        }
+        _ => return Err(StorageError::InvalidState),
+    };
+    publish(&stage, rate, bytes)?;
+    publish_catalog(connection, entry.id, outcome)
 }
 
 fn discard(connection: &Connection, id: i64, stage: &Path) -> Result<(), StorageError> {
@@ -189,8 +204,6 @@ fn publish(stage: &Path, rate: u32, bytes: u32) -> Result<(), StorageError> {
     sync_parent(stage)
 }
 
-fn sync_parent(_path: &Path) -> Result<(), StorageError> {
-    #[cfg(unix)]
-    File::open(_path.parent().ok_or(StorageError::InvalidState)?)?.sync_all()?;
-    Ok(())
+fn sync_parent(path: &Path) -> Result<(), StorageError> {
+    super::sync_directory(path.parent().ok_or(StorageError::InvalidState)?)
 }

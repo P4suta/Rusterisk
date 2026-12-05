@@ -16,8 +16,7 @@ fn samples(root: &Path) -> Result<Frame, StorageError> {
 }
 
 #[test]
-fn replacement_reserves_one_directory_slot_and_cannot_overlap_a_create_operation(
-) -> Result<(), StorageError> {
+fn a_pending_create_prevents_replacement_even_among_unrelated_files() -> Result<(), StorageError> {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
     let active = Recorder::create(root, "call", 8000)?;

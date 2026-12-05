@@ -1,5 +1,8 @@
 use crate::{validate_name, StorageError, Store};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusterisk_api::RecordingIfExists;
+mod action;
+use action::{Action, Phase};
 use std::path::{Path, PathBuf};
 
 pub(super) struct Operation {
@@ -8,15 +11,35 @@ pub(super) struct Operation {
 }
 
 impl Operation {
-    pub(super) fn start(
-        store: &Store,
+    pub(super) fn capture(
+        connection: &Connection,
+        root: &Path,
         name: &str,
-        operation: &str,
-        source: Option<&str>,
+        policy: RecordingIfExists,
     ) -> Result<Self, StorageError> {
-        let database = store.recordings.with_file_name("calls.sqlite3");
-        let id = begin(&store.connection, name, operation, "writing", source)?;
-        Ok(Self { database, id })
+        let id = begin(
+            connection,
+            name,
+            Action::Capture(policy, Phase::Writing),
+            None,
+        )?;
+        Ok(Self {
+            database: root.join("calls.sqlite3"),
+            id,
+        })
+    }
+
+    pub(super) fn copy(store: &Store, name: &str, source: &str) -> Result<Self, StorageError> {
+        let id = begin(
+            &store.connection,
+            name,
+            Action::Copy(Phase::Writing),
+            Some(source),
+        )?;
+        Ok(Self {
+            database: store.recordings.with_file_name("calls.sqlite3"),
+            id,
+        })
     }
 
     fn connect(&self) -> Result<Connection, StorageError> {
@@ -76,7 +99,7 @@ fn publish_catalog(
     if tx.execute(
         "INSERT INTO recordings (name,format,outcome)
                    SELECT name,'wav',?2 FROM recording_operations WHERE id=?1
-                   ON CONFLICT(name) DO UPDATE SET outcome=excluded.outcome",
+                   ON CONFLICT(name) DO UPDATE SET outcome=excluded.outcome, generation=excluded.generation",
         (id, outcome),
     )? != 1
     {
@@ -87,32 +110,83 @@ fn publish_catalog(
     Ok(())
 }
 
-pub(super) fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
-    let transaction = connection.transaction()?;
-    transaction.execute_batch(
-        "CREATE TABLE recording_operations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL UNIQUE,
-            operation TEXT NOT NULL CHECK (operation IN ('create','overwrite','append','copy','delete')),
-            phase TEXT NOT NULL CHECK (phase IN ('writing','publishing','cancelling','deleting')),
-            source TEXT,
-            final_bytes INTEGER CHECK (final_bytes >= 0),
-            sample_rate INTEGER
-         );
-         PRAGMA user_version=3;"
-    )?;
-    transaction.commit()?;
-    Ok(())
+pub(super) fn import_stages(
+    connection: &mut Connection,
+    directory: &Path,
+) -> Result<(), StorageError> {
+    let pending: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM staging_import)", [], |row| {
+            row.get(0)
+        })?;
+    if !pending {
+        return Ok(());
+    }
+    const IMPORT_BATCH: usize = 32;
+    let mut entries = std::fs::read_dir(directory)?;
+    loop {
+        let tx = connection.transaction()?;
+        for _ in 0..IMPORT_BATCH {
+            match entries.next() {
+                Some(entry) => import_stage(&tx, entry?)?,
+                None => {
+                    tx.execute("DELETE FROM staging_import", [])?;
+                    tx.commit()?;
+                    return Ok(());
+                }
+            }
+        }
+        tx.commit()?;
+    }
 }
 
-pub(super) fn begin(
+fn import_stage(connection: &Connection, entry: std::fs::DirEntry) -> Result<(), StorageError> {
+    let path = entry.path();
+    let extension = path.extension().and_then(|value| value.to_str());
+    let action = match extension {
+        Some("partial") => Action::Capture(RecordingIfExists::Fail, Phase::Writing),
+        Some("replacement") => Action::Capture(RecordingIfExists::Overwrite, Phase::Writing),
+        Some("append") => Action::Capture(RecordingIfExists::Append, Phase::Writing),
+        Some("copying") => Action::Copy(Phase::Cancelling),
+        _ => return Ok(()),
+    };
+    if !entry.file_type()?.is_file() {
+        return Err(StorageError::InvalidName);
+    }
+    for other in ["partial", "replacement", "append", "copying"] {
+        if Some(other) != extension && path.with_extension(other).try_exists()? {
+            return Err(StorageError::InvalidState);
+        }
+    }
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or(StorageError::InvalidName)?;
+    match begin(connection, name, action, None) {
+        Ok(_) => Ok(()),
+        Err(StorageError::Exists) => {
+            let existing: String = connection.query_row(
+                "SELECT operation FROM recording_operations WHERE name=?1",
+                [name],
+                |row| row.get(0),
+            )?;
+            if existing == action.fields().0 {
+                Ok(())
+            } else {
+                Err(StorageError::InvalidState)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn begin(
     connection: &Connection,
     name: &str,
-    operation: &str,
-    phase: &str,
+    action: Action,
     source: Option<&str>,
 ) -> Result<i64, StorageError> {
     validate_name(name)?;
+    let (operation, phase) = action.fields();
     let inserted = connection.execute(
         "INSERT INTO recording_operations (name,operation,phase,source) VALUES (?1,?2,?3,?4)
          ON CONFLICT(name) DO NOTHING",
@@ -128,9 +202,25 @@ pub(super) fn begin_deletion(
     connection: &mut Connection,
     directory: &Path,
     name: &str,
+    generation: Option<&str>,
 ) -> Result<i64, StorageError> {
     validate_name(name)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(generation) = generation {
+        let current = transaction
+            .query_row(
+                "SELECT generation FROM recordings WHERE name=?1",
+                [name],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if current.as_deref() != Some(generation) {
+            if current.is_none() && !directory.join(format!("{name}.wav")).try_exists()? {
+                return Err(StorageError::NotFound);
+            }
+            return Err(StorageError::Precondition);
+        }
+    }
     let existing = transaction.query_row(
         "SELECT id FROM recording_operations WHERE name=?1 AND operation='delete' AND phase='deleting'",
         [name], |row| row.get(0),
@@ -139,7 +229,7 @@ pub(super) fn begin_deletion(
         Some(id) => id,
         None => {
             super::recording_path(directory, name)?;
-            begin(&transaction, name, "delete", "deleting", None)?
+            begin(&transaction, name, Action::Delete, None)?
         }
     };
     transaction.commit()?;
@@ -166,11 +256,23 @@ pub(super) fn unlink(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    #[cfg(unix)]
-    std::fs::File::open(directory)?.sync_all()?;
+    sync_directory(directory)?;
     transaction.execute("DELETE FROM recordings WHERE name=?1", [name])?;
     transaction.execute("DELETE FROM recording_operations WHERE id=?1", [id])?;
     transaction.commit()?;
+    Ok(())
+}
+
+pub(super) fn sync_directory(directory: &Path) -> Result<(), StorageError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    options.open(directory)?.sync_all()?;
     Ok(())
 }
 

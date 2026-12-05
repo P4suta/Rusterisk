@@ -1,4 +1,4 @@
-use crate::{journal::Operation, Recorder, StorageError, Store, WaveReader};
+use crate::{Recorder, StorageError, Store, WaveReader};
 use rusterisk_api::RecordingIfExists;
 use rusterisk_media::Frame;
 use std::io::{Read, Write};
@@ -16,23 +16,8 @@ impl Store {
         rate: u32,
         policy: RecordingIfExists,
     ) -> Result<RecordingPreparation, StorageError> {
-        let kind = match policy {
-            RecordingIfExists::Fail => "create",
-            RecordingIfExists::Overwrite => "overwrite",
-            RecordingIfExists::Append => "append",
-        };
         let root = self.recordings.parent().ok_or(StorageError::InvalidState)?;
-        let operation = Operation::start(self, name, kind, None)?;
-        match RecordingPreparation::create(root, name, rate, policy) {
-            Ok(mut preparation) => {
-                preparation.recorder.operation = Some(operation);
-                Ok(preparation)
-            }
-            Err(error) => {
-                operation.forget()?;
-                Err(error)
-            }
-        }
+        RecordingPreparation::start(&self.connection, root, name, rate, policy)
     }
 }
 
@@ -43,7 +28,23 @@ impl RecordingPreparation {
         rate: u32,
         policy: RecordingIfExists,
     ) -> Result<Self, StorageError> {
-        let (recorder, source) = Recorder::stage(root, name, rate, policy)?;
+        let database = root.join("calls.sqlite3");
+        if database.try_exists()? {
+            let (connection, _) = crate::schema::open(&database)?;
+            Self::start(&connection, root, name, rate, policy)
+        } else {
+            Store::open(root)?.prepare_recording(name, rate, policy)
+        }
+    }
+
+    fn start(
+        connection: &rusqlite::Connection,
+        root: &Path,
+        name: &str,
+        rate: u32,
+        policy: RecordingIfExists,
+    ) -> Result<Self, StorageError> {
+        let (recorder, source) = Recorder::stage(connection, root, name, rate, policy)?;
         Ok(Self { recorder, source })
     }
 
