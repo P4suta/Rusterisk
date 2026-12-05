@@ -2,6 +2,29 @@ use rusqlite::Connection;
 use rusterisk_storage::{StorageError, Store};
 
 #[test]
+fn a_standalone_writer_cannot_upgrade_a_running_released_server() -> Result<(), StorageError> {
+    let root = tempfile::tempdir()?;
+    let running = std::fs::File::create(root.path().join(".rusterisk.lock"))?;
+    running.lock()?;
+    let db = Connection::open(root.path().join("calls.sqlite3"))?;
+    db.execute_batch(include_str!(
+        "../src/migrations/create-call-and-recording-tables.sql"
+    ))?;
+    db.pragma_update(None, "user_version", 1)?;
+    assert!(matches!(
+        rusterisk_storage::Recorder::create(root.path(), "saved", 8000),
+        Err(StorageError::InUse)
+    ));
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
+        1
+    );
+    drop(running);
+    rusterisk_storage::Recorder::create(root.path(), "saved", 8000)?.finish()?;
+    Ok(())
+}
+
+#[test]
 fn conflicting_case_aliases_in_a_released_journal_roll_back_the_upgrade() -> Result<(), StorageError>
 {
     let root = tempfile::tempdir()?;

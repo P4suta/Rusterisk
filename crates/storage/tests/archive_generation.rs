@@ -2,6 +2,47 @@ use rusterisk_api::RecordingIfExists;
 use rusterisk_storage::{StorageError, Store};
 
 #[test]
+fn upgrading_saved_case_variants_preserves_only_unambiguous_generations() -> Result<(), StorageError>
+{
+    let root = tempfile::tempdir()?;
+    let recordings = root.path().join("recordings");
+    std::fs::create_dir(&recordings)?;
+    let seed = tempfile::tempdir()?;
+    let wave = rusterisk_storage::Recorder::create(seed.path(), "seed", 8000)?.finish()?;
+    for name in ["clip.wav", "CLIP.wav", "solo.wav"] {
+        std::fs::copy(&wave, recordings.join(name))?;
+    }
+    let db = rusqlite::Connection::open(root.path().join("calls.sqlite3"))?;
+    db.execute_batch(include_str!(
+        "../src/migrations/index-call-history-and-recording-publications.sql"
+    ))?;
+    db.pragma_update(None, "user_version", 4)?;
+    let first = "1".repeat(32);
+    let second = "2".repeat(32);
+    let solo = "3".repeat(32);
+    for (name, token) in [("clip", &first), ("CLIP", &second), ("solo", &solo)] {
+        db.execute("INSERT INTO recordings(name,format,outcome,generation) VALUES (?1,'wav','completed',?2)", (name, token))?;
+    }
+    let mut store = Store::open(root.path())?;
+    assert_eq!(store.open_archive("solo")?.1, solo);
+    if recordings.join("cLiP.wav").try_exists()? {
+        let now = store.open_archive("clip")?.1;
+        assert_eq!(store.open_archive("CLIP")?.1, now);
+        for token in [first, second] {
+            assert_ne!(token, now);
+            assert!(matches!(
+                store.release_archive("clip", &token),
+                Err(StorageError::Precondition)
+            ));
+        }
+    } else {
+        assert_eq!(store.open_archive("clip")?.1, first);
+        assert_eq!(store.open_archive("CLIP")?.1, second);
+    }
+    Ok(())
+}
+
+#[test]
 fn conditional_release_follows_the_recording_directorys_case_rules() -> Result<(), StorageError> {
     let directory = tempfile::tempdir()?;
     let store = Store::open(directory.path())?;
