@@ -109,6 +109,27 @@ pub(super) async fn call(
     callee: &Peer,
     expected_user: &str,
 ) -> Result<(), ControlError> {
+    call_during(
+        target,
+        caller,
+        account,
+        number,
+        callee,
+        expected_user,
+        async |_| Ok(()),
+    )
+    .await
+}
+
+pub(super) async fn call_during(
+    target: SocketAddr,
+    caller: &Peer,
+    account: &Auth,
+    number: &str,
+    callee: &Peer,
+    expected_user: &str,
+    connected: impl AsyncFnOnce(String) -> Result<(), ControlError>,
+) -> Result<(), ControlError> {
     start_invitation_as(
         &caller.signal,
         target,
@@ -136,7 +157,7 @@ pub(super) async fn call(
         Ok(answer)
     };
     let callee_answer = async {
-        let (media, _, ack) = answer_dialog_at(
+        let (media, dialog, ack) = answer_dialog_at(
             &callee.signal,
             callee.contact()?,
             callee.media()?,
@@ -144,9 +165,9 @@ pub(super) async fn call(
         )
         .await?;
         acknowledge(&callee.signal, &ack).await?;
-        Ok(media)
+        Ok((media, dialog))
     };
-    let (answer, remote) = tokio::try_join!(caller_answer, callee_answer)
+    let (answer, (remote, dialog)) = tokio::try_join!(caller_answer, callee_answer)
         .map_err(|error| failure(format!("INVITE {number} answer: {error}")))?;
     let session = Session::parse(
         std::str::from_utf8(&answer.body).map_err(failure)?,
@@ -168,6 +189,7 @@ pub(super) async fn call(
     exchange(&mut left, &mut right, (-7000, 4000))
         .await
         .map_err(|error| failure(format!("RTP {number}: {error}")))?;
+    connected(dialog).await?;
     recover_after_reordered_audio(&mut left, &mut right).await?;
     let branch = dialog_request(caller, target, &answer, Method::Bye, 3).await?;
     let call_id = answer.call_id_header().map_err(failure)?.value();

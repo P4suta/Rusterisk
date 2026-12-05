@@ -85,11 +85,17 @@ impl Phones {
         Ok((sip, combined("extensions.conf")?))
     }
 
-    async fn incoming_line(&self, target: SocketAddr, gateway: &Auth) -> Result<(), ControlError> {
+    async fn incoming_line(
+        &self,
+        target: SocketAddr,
+        gateway: &Auth,
+        alice: &Auth,
+        bob: &Auth,
+    ) -> Result<(), ControlError> {
         super::test_line::cancel(target, &self.gateway, gateway, [&self.alice, &self.bob]).await?;
-        for (answering, name, other, other_name) in [
-            (&self.alice, "alice", &self.bob, "bob"),
-            (&self.bob, "bob", &self.alice, "alice"),
+        for (answering, account, other, other_name) in [
+            (&self.alice, alice, &self.bob, "bob"),
+            (&self.bob, bob, &self.alice, "alice"),
         ] {
             let cancelled = async {
                 let (invite, peer) =
@@ -103,7 +109,20 @@ impl Phones {
             };
             tokio::try_join!(
                 cancelled,
-                call(target, &self.gateway, gateway, "5550101", answering, name)
+                super::loopback_extensions::call_during(
+                    target,
+                    &self.gateway,
+                    gateway,
+                    "5550101",
+                    answering,
+                    &account.username,
+                    async |dialog| {
+                        super::test_line::unavailable_consultation(
+                            target, answering, account, &dialog,
+                        )
+                        .await
+                    }
+                )
             )?;
         }
         Ok(())
@@ -147,7 +166,10 @@ impl Phones {
                     call(target, &self.alice, alice, "102", &self.bob, "bob").await?;
                     call(target, &self.bob, bob, "101", &self.alice, "alice").await
                 }
-                CallPath::IncomingTrunk => self.incoming_line(target, account("gateway")?).await,
+                CallPath::IncomingTrunk => {
+                    self.incoming_line(target, account("gateway")?, alice, bob)
+                        .await
+                }
                 CallPath::OutgoingTrunk => {
                     call(target, &self.alice, alice, "901", &self.gateway, "5551200").await
                 }
