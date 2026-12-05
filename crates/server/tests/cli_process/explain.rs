@@ -58,3 +58,36 @@ fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -
     }
     Ok(())
 }
+
+#[test]
+fn explain_identifies_migration_work_and_preserves_the_validation_failure() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    settings(root.path(), &listener, "[office]\nexten => 20,1,Answer()\nsame => n,AGI(private-script,private-value)\nexten => 21,1,Queue(private-queue)\n")?;
+    let plain = run(root.path(), &[OsStr::new("--check-config")])?;
+    assert_eq!(plain.status.code(), Some(2));
+    assert_eq!(
+        plain.stderr,
+        b"rusterisk: extensions.conf:3: unsupported application or arguments\n"
+    );
+    let output = run(
+        root.path(),
+        &[OsStr::new("--check-config"), OsStr::new("--explain")],
+    )?;
+    assert_eq!(output.status.code(), plain.status.code());
+    assert_eq!(output.stderr, plain.stderr);
+    let report = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    for text in [
+        "extensions.conf:3",
+        "office/20",
+        "AGI",
+        "extensions.conf:4",
+        "office/21",
+        "Queue",
+    ] {
+        assert!(report.contains(text), "missing {text}: {report}");
+    }
+    assert!(!report.contains("private-"));
+    assert!(!report.contains("Configuration valid."));
+    Ok(())
+}

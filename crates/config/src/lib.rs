@@ -419,6 +419,40 @@ pub enum Reload {
 
 impl Config {
     pub fn load(directory: &Path) -> Result<Self, ConfigError> {
+        Self::load_using(directory, Dialplan::parse)
+    }
+
+    pub fn load_for_migration(
+        directory: &Path,
+        report: &mut Vec<MigrationPoint>,
+    ) -> Result<Self, ConfigError> {
+        Self::load_using(directory, |source| {
+            let mut first = None;
+            let parsed =
+                Dialplan::parse_steps(source, |issue, context, extension, priority, name| {
+                    report.push(MigrationPoint {
+                        line: issue.line,
+                        context: context.into(),
+                        extension: extension.into(),
+                        priority,
+                        application: if valid_name(name) {
+                            name
+                        } else {
+                            "(invalid name)"
+                        }
+                        .into(),
+                    });
+                    first.get_or_insert(issue);
+                    Ok(())
+                });
+            first.map_or(parsed, Err)
+        })
+    }
+
+    fn load_using(
+        directory: &Path,
+        parse: impl FnOnce(&str) -> Result<Dialplan, ConfigError>,
+    ) -> Result<Self, ConfigError> {
         enum Missing {
             Reject,
             Empty,
@@ -466,12 +500,13 @@ impl Config {
             }
             Ok(source)
         }
-        let config = Self::parse(
+        let config = Self::parse_using(
             &read(directory, "http.conf", Missing::Reject)?,
             &read(directory, "ari.conf", Missing::Reject)?,
             &read(directory, "pjsip.conf", Missing::Reject)?,
             &read(directory, "rtp.conf", Missing::Reject)?,
             &read(directory, "extensions.conf", Missing::Reject)?,
+            parse,
         )?
         .with_websocket_configuration(
             &read(directory, "chan_websocket.conf", Missing::Empty)?,
@@ -492,6 +527,17 @@ impl Config {
         sip: &str,
         rtp: &str,
         dialplan: &str,
+    ) -> Result<Self, ConfigError> {
+        Self::parse_using(http, ari, sip, rtp, dialplan, Dialplan::parse)
+    }
+
+    fn parse_using(
+        http: &str,
+        ari: &str,
+        sip: &str,
+        rtp: &str,
+        dialplan: &str,
+        parse: impl FnOnce(&str) -> Result<Dialplan, ConfigError>,
     ) -> Result<Self, ConfigError> {
         let http_ini = Ini::parse("http.conf", http)?;
         if http_ini.sections.len() != 1 {
@@ -577,7 +623,7 @@ impl Config {
                 turn_username: None,
                 turn_password: None,
             },
-            dialplan: Dialplan::parse(dialplan)?,
+            dialplan: parse(dialplan)?,
         };
         for section in Ini::parse("ari.conf", ari)?.sections {
             if section.name == "general" {
@@ -1159,8 +1205,24 @@ pub enum Application {
     Hangup,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct MigrationPoint {
+    pub line: usize,
+    pub context: String,
+    pub extension: String,
+    pub priority: u16,
+    pub application: String,
+}
+
 impl Dialplan {
     pub fn parse(source: &str) -> Result<Self, ConfigError> {
+        Self::parse_steps(source, |error, _, _, _, _| Err(error))
+    }
+
+    fn parse_steps(
+        source: &str,
+        mut unsupported: impl FnMut(ConfigError, &str, &str, u16, &str) -> Result<(), ConfigError>,
+    ) -> Result<Self, ConfigError> {
         let file = "extensions.conf";
         if source.len() > MAX_FILE {
             return Err(ConfigError::at(file, 1, "file exceeds 1 MiB"));
@@ -1169,13 +1231,14 @@ impl Dialplan {
         let mut extension = String::new();
         let mut priority = 0u16;
         let mut steps = Vec::new();
+        let mut rejected = 0;
         for (index, raw) in source.lines().enumerate() {
             let line = raw.split(';').next().unwrap_or("").trim();
             let error = |reason: &str| ConfigError::at(file, index + 1, reason);
             if line.is_empty() {
                 continue;
             }
-            if line.len() > 4096 || steps.len() >= 4096 {
+            if line.len() > 4096 || steps.len() + rejected >= 4096 {
                 return Err(error("dialplan capacity exceeded"));
             }
             if let Some(name) = line
@@ -1321,7 +1384,17 @@ impl Dialplan {
                             .map_err(|_| error("Goto requires a numeric priority"))?,
                     }
                 }
-                _ => return Err(error("unsupported application or arguments")),
+                _ => {
+                    unsupported(
+                        error("unsupported application or arguments"),
+                        &context,
+                        &extension,
+                        priority,
+                        name,
+                    )?;
+                    rejected += 1;
+                    continue;
+                }
             };
             if steps.iter().any(|step: &Step| {
                 step.context == context && step.extension == extension && step.priority == priority
