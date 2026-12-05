@@ -85,7 +85,7 @@ Stop the first-call server before starting a trial server on the same ports.
 ./bin/rusterisk --config-dir trial-config --data-dir trial-data
 ```
 
-The offline report follows fixed destinations and marks routes selected during a call.
+The offline report follows fixed destinations, shows where control continues after `Dial` or `Stasis` returns, and marks routes selected during a call.
 For unsupported operations such as `AGI`, the report identifies the migration location and the command returns a failing exit status.
 Port availability, live registration, and received audio require a running server.
 
@@ -125,7 +125,8 @@ Check the configuration before asking the running server to reload it.
 
 Place a second gateway call to `5550101` and answer as Charlie.
 Hang up the second call and keep the first call connected.
-To rehearse a missed call, unregister Charlie and use the live diagnosis to identify the unavailable destination.
+To rehearse a missed call, unregister Charlie and call `5550101` again from the gateway.
+Use the live diagnosis to identify the unavailable destination.
 Restore the saved dialplan, validate it, and reload the running server.
 
 ```sh
@@ -136,6 +137,7 @@ cp trial-extensions.backup trial-config/extensions.conf
 
 Repeat the live diagnosis and call the number again to reach Alice or Bob.
 Speak in both directions on the original call before hanging up.
+Before distribution, ask an administrator using Rusterisk for the first time to diagnose the missed call, restore the saved route, and verify speech on the original and new calls.
 For a carrier trial, direct only the selected number or line to the tested route and keep its previous destination for rollback.
 
 ## Upgrade or restore a backup
