@@ -111,7 +111,7 @@ async fn run(
 }
 
 pub(super) async fn reply(value: StoredRecordingResponse) -> Result<Response, ControlError> {
-    match value {
+    let mut reply = match value {
         StoredRecordingResponse::Json(outcome) => response(outcome),
         StoredRecordingResponse::File(file) => {
             let mut builder = Response::builder()
@@ -165,5 +165,10 @@ pub(super) async fn reply(value: StoredRecordingResponse) -> Result<Response, Co
             )
                 .into_response())
         }
-    }
+    }?;
+    reply.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(reply)
 }

@@ -105,6 +105,13 @@ async fn stored_recording_routes_require_authentication_and_protect_writes_from_
             .map_err(failure)?;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["content-type"], "audio/wav");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
         let expected =
             std::fs::read(directory.path().join("recordings/saved.wav")).map_err(failure)?;
         assert_eq!(
@@ -135,6 +142,13 @@ async fn stored_recording_routes_require_authentication_and_protect_writes_from_
             .await
             .map_err(failure)?;
         assert_eq!(archive_response.status(), StatusCode::OK);
+        assert_eq!(
+            archive_response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
         let tag = archive_response.headers()["etag"].clone();
         assert_eq!(
             archive_response
@@ -186,6 +200,13 @@ async fn stored_recording_routes_require_authentication_and_protect_writes_from_
             .await
             .map_err(failure)?;
         assert_eq!(history.status(), StatusCode::OK);
+        assert_eq!(
+            history
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
         assert_eq!(
             json::<rusterisk_api::history::CallHistoryPage>(history)
                 .await?
