@@ -4,6 +4,19 @@ use rusterisk_api::{
 };
 
 #[test]
+fn history_and_conditional_archiving_have_authenticated_management_routes() {
+    let document = openapi();
+    let history = &document["paths"]["/rusterisk/call-history"]["get"];
+    assert_eq!(history["operationId"], "history.list");
+    let archive = &document["paths"]["/rusterisk/recordings/{recordingName}/archive"];
+    assert!(archive["get"]["responses"]["200"]["headers"]["ETag"].is_object());
+    let deletion = &archive["delete"];
+    assert!(deletion["security"][0]["basicAuth"].is_array());
+    assert!(deletion["responses"]["412"].is_object());
+    assert!(deletion["responses"]["428"].is_object());
+}
+
+#[test]
 fn configuration_reload_has_a_separate_closed_management_contract() {
     assert_eq!(
         MANAGEMENT_OPERATIONS,
@@ -15,6 +28,9 @@ fn configuration_reload_has_a_separate_closed_management_contract() {
             ManagementOperation::DiagnoseRuntime,
             ManagementOperation::TestCall,
             ManagementOperation::Capabilities,
+            ManagementOperation::CallHistory,
+            ManagementOperation::ArchiveRecording,
+            ManagementOperation::ReleaseRecording,
         ]
     );
     let operation = ManagementOperation::ReloadConfiguration;

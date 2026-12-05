@@ -5,6 +5,7 @@ pub mod capabilities;
 pub mod diagnosis;
 mod event_filter;
 mod event_source;
+pub mod history;
 mod published_event;
 pub use published_event::PublishedEvent;
 mod external_rtp;
@@ -498,6 +499,9 @@ pub struct Operation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManagementOperation {
+    CallHistory,
+    ArchiveRecording,
+    ReleaseRecording,
     Capabilities,
     ReloadConfiguration,
     ChannelRtpObservation,
@@ -506,6 +510,9 @@ pub enum ManagementOperation {
     DiagnoseRuntime,
     TestCall,
 }
+
+const HTTP_OK: u16 = 200;
+const HTTP_NO_CONTENT: u16 = 204;
 
 impl ManagementOperation {
     pub const fn metadata(self) -> &'static Operation {
@@ -516,8 +523,35 @@ impl ManagementOperation {
                 method: Method::Get,
                 path: "/rusterisk/capabilities",
                 response: "Capabilities",
-                success_status: 200,
+                success_status: HTTP_OK,
                 parameters: &[],
+            },
+            Self::CallHistory => &Operation {
+                id: "history.list",
+                nickname: "callHistory",
+                method: Method::Get,
+                path: "/rusterisk/call-history",
+                response: "CallHistoryPage",
+                success_status: HTTP_OK,
+                parameters: &["limit", "cursor"],
+            },
+            Self::ArchiveRecording => &Operation {
+                id: "recordings.archive",
+                nickname: "archiveRecording",
+                method: Method::Get,
+                path: "/rusterisk/recordings/{recordingName}/archive",
+                response: "binary",
+                success_status: HTTP_OK,
+                parameters: &[],
+            },
+            Self::ReleaseRecording => &Operation {
+                id: "recordings.release",
+                nickname: "releaseRecording",
+                method: Method::Delete,
+                path: "/rusterisk/recordings/{recordingName}/archive",
+                response: "void",
+                success_status: HTTP_NO_CONTENT,
+                parameters: &["If-Match!"],
             },
             Self::ReloadConfiguration => &Operation {
                 id: "configuration.reload",
@@ -525,7 +559,7 @@ impl ManagementOperation {
                 method: Method::Post,
                 path: "/rusterisk/configuration/reload",
                 response: "void",
-                success_status: 204,
+                success_status: HTTP_NO_CONTENT,
                 parameters: &[],
             },
             Self::ChannelRtpObservation => &Operation {
@@ -534,7 +568,7 @@ impl ManagementOperation {
                 method: Method::Get,
                 path: "/rusterisk/channels/{channelId}/rtp-statistics",
                 response: "RtpObservation",
-                success_status: 200,
+                success_status: HTTP_OK,
                 parameters: &[],
             },
             Self::DiagnoseExtension => &Operation {
@@ -543,7 +577,7 @@ impl ManagementOperation {
                 method: Method::Get,
                 path: "/rusterisk/diagnostics/extensions/{context}/{extension}",
                 response: "RouteDiagnosis",
-                success_status: 200,
+                success_status: HTTP_OK,
                 parameters: &[],
             },
             Self::DiagnoseChannel => &Operation {
@@ -552,7 +586,7 @@ impl ManagementOperation {
                 method: Method::Get,
                 path: "/rusterisk/diagnostics/channels/{channelId}",
                 response: "ChannelDiagnosis",
-                success_status: 200,
+                success_status: HTTP_OK,
                 parameters: &[],
             },
             Self::DiagnoseRuntime => &Operation {
@@ -560,8 +594,8 @@ impl ManagementOperation {
                 nickname: "diagnoseRuntime",
                 method: Method::Get,
                 path: "/rusterisk/diagnostics/runtime",
-                response: "RuntimeActivity",
-                success_status: 200,
+                response: "RuntimeObservation",
+                success_status: HTTP_OK,
                 parameters: &[],
             },
             Self::TestCall => &Operation {
@@ -570,7 +604,7 @@ impl ManagementOperation {
                 method: Method::Post,
                 path: test_call::PATH,
                 response: "TestCallResult",
-                success_status: 200,
+                success_status: HTTP_OK,
                 parameters: &["deadline_seconds"],
             },
         }
@@ -585,6 +619,9 @@ pub const MANAGEMENT_OPERATIONS: &[ManagementOperation] = &[
     ManagementOperation::DiagnoseRuntime,
     ManagementOperation::TestCall,
     ManagementOperation::Capabilities,
+    ManagementOperation::CallHistory,
+    ManagementOperation::ArchiveRecording,
+    ManagementOperation::ReleaseRecording,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1326,6 +1363,8 @@ pub fn schemas() -> Value {
     let _channel = generator.subschema_for::<Channel>();
     let _observation = generator.subschema_for::<observation::WatchRecord>();
     let _route_diagnosis = generator.subschema_for::<diagnosis::RouteDiagnosis>();
+    let _history = generator.subschema_for::<history::CallHistoryPage>();
+    let _runtime_observation = generator.subschema_for::<diagnosis::RuntimeObservation>();
     let _runtime_activity = generator.subschema_for::<diagnosis::RuntimeActivity>();
     let _channel_diagnosis = generator.subschema_for::<diagnosis::ChannelDiagnosis>();
     let _rtp = generator.subschema_for::<RtpObservation>();
@@ -1365,6 +1404,9 @@ fn path_parameters(path: &str) -> impl Iterator<Item = &str> {
 
 fn parameter_schema(operation: &Operation, name: &str, kind: ParameterKind) -> Value {
     match name {
+        "limit" if operation.id == "history.list" => {
+            json!({"type":"integer","minimum":1,"maximum":history::MAX_LIMIT,"default":history::DEFAULT_LIMIT})
+        }
         "deadline_seconds" => json!({
             "type": "integer", "minimum": 1, "maximum": test_call::MAX_SECONDS,
             "default": test_call::DEFAULT_SECONDS,
@@ -1411,7 +1453,7 @@ fn parameters(operation: &Operation, format: Option<DiscoveryFormat>) -> Vec<Val
         .iter()
         .map(|name| (name.trim_end_matches('!'), name.ends_with('!'), "query"));
     paths.chain(queries).filter(|(name, _, _)| format.is_some() || !matches!(*name, "variables" | "filter")).map(|(name, required, location)| {
-        let location = if matches!(name, "variables" | "filter") { "body" } else { location };
+        let location = match name { "variables" | "filter" => "body", "If-Match" => "header", _ => location };
         let parameter_kind = operation.parameter_kind(name).unwrap_or(ParameterKind::String);
         let multiple = parameter_kind == ParameterKind::StringList;
         let schema = parameter_schema(operation, name, parameter_kind);
@@ -1494,10 +1536,22 @@ pub fn openapi() -> Value {
             operation.success_status.to_string(),
             if operation.response == "void" {
                 json!({"description": "Completed"})
+            } else if operation.response == "binary" {
+                json!({"description":"Archived publication","headers":{"ETag":{"schema":{"type":"string"}}},"content":{"audio/wav":{"schema":{"type":"string","format":"binary"}}}})
             } else {
                 json!({"description": "Observation", "content":{"application/json":{"schema": response_schema(operation.response)}}})
             },
         );
+        if operation.id == "recordings.release" {
+            responses.insert(
+                "412".into(),
+                json!({"description":"Publication has changed"}),
+            );
+            responses.insert(
+                "428".into(),
+                json!({"description":"A publication ETag is required"}),
+            );
+        }
         let entry = paths.entry(operation.path).or_insert_with(|| json!({}));
         entry["servers"] = json_array([json!({"url": "/"})]);
         let security = json_array([json!({"basicAuth": []})]);

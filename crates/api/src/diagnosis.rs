@@ -84,6 +84,36 @@ pub struct RuntimeActivity {
     pub media: LoopActivity,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingFailure {
+    Capacity,
+    DiskFull,
+    Conflict,
+    InvalidAudio,
+    InvalidRequest,
+    Io,
+    Database,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct StorageObservation {
+    pub active_recordings: u64,
+    pub recording_limit: u64,
+    pub available_recordings: u64,
+    pub failed_recordings: u64,
+    pub last_failure: Option<RecordingFailure>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct RuntimeObservation {
+    pub call_slots: Option<CallSlots>,
+    pub control: LoopActivity,
+    pub signaling: LoopActivity,
+    pub media: LoopActivity,
+    pub storage: Option<StorageObservation>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 pub struct CallSlots {
     pub active: u64,
