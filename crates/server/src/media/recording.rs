@@ -68,7 +68,7 @@ mod tests {
                 ..Default::default()
             };
             recordings.attach_options_at(token, sink, options, Some(receiver), start)?;
-            recordings.channel(&key, Frame::new(&[8000; 160], 8000)?);
+            recordings.channel(&key, &Frame::new(&[8000; 160], 8000)?);
             recordings.bridges_at(&[], start + Duration::from_secs(10))?;
             assert_eq!(recordings.captures.len(), 1);
             if name == "canceled" {
@@ -87,13 +87,13 @@ mod tests {
                 )?;
                 prompt.send(Ok(())).map_err(|_| MediaError::InvalidRoute)?;
                 recordings.bridges_at(&[], start + Duration::from_secs(10))?;
-                recordings.channel(&key, Frame::new(&[9000; 160], 8000)?);
+                recordings.channel(&key, &Frame::new(&[9000; 160], 8000)?);
                 recordings.control_at(
                     token,
                     RecordingControl::Resume,
                     start + Duration::from_secs(10),
                 )?;
-                recordings.channel(&key, Frame::new(&[1234; 160], 8000)?);
+                recordings.channel(&key, &Frame::new(&[1234; 160], 8000)?);
                 recordings.end(token, RecordingEnd::Finish);
             }
             while let Some(result) = recordings.workers.join_next().await {
@@ -160,7 +160,7 @@ mod tests {
             }
             for index in 0..if muted { 60 } else { 56 } {
                 let sample = if muted || index < 5 { 128 } else { 127 };
-                recordings.channel(&key, Frame::new(&[sample; 160], 8000)?);
+                recordings.channel(&key, &Frame::new(&[sample; 160], 8000)?);
                 storage.recordings().await.map_err(failure)?;
             }
             if muted {
@@ -646,6 +646,12 @@ impl Recordings {
         !self.captures.is_empty()
     }
 
+    pub fn records_bridge(&self, id: u64) -> bool {
+        self.captures
+            .values()
+            .any(|capture| capture.target == RecordingTarget::Bridge(id))
+    }
+
     pub fn reserve(
         &mut self,
         token: MediaTaskToken,
@@ -875,11 +881,11 @@ impl Recordings {
         }
     }
 
-    pub fn channel(&mut self, key: &CallKey, frame: Frame) {
+    pub fn channel(&mut self, key: &CallKey, frame: &Frame) {
         let mut finished = Vec::new();
         for (token, capture) in &mut self.captures {
-            if capture.target == RecordingTarget::Channel(key.clone()) {
-                match capture.write(frame, &mut self.batch) {
+            if matches!(&capture.target, RecordingTarget::Channel(target) if target == key) {
+                match capture.write(*frame, &mut self.batch) {
                     Ok(RecordingWrite::Continue) => {}
                     Ok(RecordingWrite::SilenceLimit) => {
                         finished.push((*token, capture.after_limit()))
@@ -897,6 +903,10 @@ impl Recordings {
     }
 
     pub fn bridges(&mut self, frames: &[(u64, Frame)]) -> Result<(), MediaError> {
+        if self.captures.is_empty() {
+            self.batch.flush();
+            return Ok(());
+        }
         self.bridges_at(frames, Instant::now())
     }
 

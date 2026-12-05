@@ -746,7 +746,7 @@ impl Delivery<'_> {
         if let Some(challenge) = self.probes.get_mut(key) {
             challenge.receive(&frame)?;
         }
-        self.recordings.channel(key, frame);
+        self.recordings.channel(key, &frame);
         match self.mixer.push(key, frame) {
             Ok(()) => {
                 if let Some(port) = self.ports.get_mut(key) {
@@ -1445,7 +1445,7 @@ impl MediaHub {
                     if let Some(challenge) = self.probes.get_mut(key) {
                         challenge.receive(&frame)?;
                     }
-                    self.recordings.channel(key, frame);
+                    self.recordings.channel(key, &frame);
                     match self.mixer.push(key, frame) {
                         Ok(()) => {
                             port.notices.connected(&self.notices, key)?;
@@ -1505,9 +1505,11 @@ impl MediaHub {
                 frame,
             )
         });
-        let audio = self
-            .mixer
-            .tick_with_sources(self.playbacks.playback_frames(), music)?;
+        let audio = self.mixer.tick_for_bridge_recordings(
+            self.playbacks.playback_frames(),
+            music,
+            |id| self.recordings.records_bridge(id),
+        )?;
         self.recordings.bridges(&audio.bridges)?;
         for (key, frame) in &audio.channels {
             let port = self.ports.get(key).ok_or(MediaError::UnknownStream)?;

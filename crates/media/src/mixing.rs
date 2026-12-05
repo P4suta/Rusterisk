@@ -228,6 +228,18 @@ impl<K: Ord + Clone> Mixer<K> {
     where
         K: 'a,
     {
+        self.tick_for_bridge_recordings(playback, music, |_| true)
+    }
+
+    pub fn tick_for_bridge_recordings<'a>(
+        &mut self,
+        playback: impl Iterator<Item = (&'a AudioTarget<K>, &'a Frame)> + Clone,
+        music: impl Iterator<Item = (&'a K, Gate, &'a Frame)> + Clone,
+        record_bridge: impl Fn(u64) -> bool,
+    ) -> Result<&MixedAudio<K>, MediaError>
+    where
+        K: 'a,
+    {
         if playback
             .clone()
             .count()
@@ -355,7 +367,7 @@ impl<K: Ord + Clone> Mixer<K> {
             *output = clamped(&sum, input.mix_rate)?;
         }
         order.clear();
-        order.extend(0..sums.len());
+        order.extend((0..sums.len()).filter(|&index| record_bridge(sums[index].id)));
         order.sort_unstable_by_key(|index| sums[*index].id);
         mixed.bridges.clear();
         for index in order.iter() {

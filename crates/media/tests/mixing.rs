@@ -10,6 +10,38 @@ fn frame(value: i16) -> Result<Frame, MediaError> {
 }
 
 #[test]
+fn recording_selection_keeps_peer_audio_and_replaces_previous_bridge_frames(
+) -> Result<(), MediaError> {
+    let mut mixer = Mixer::new(4);
+    for key in 0..4 {
+        mixer.insert(key)?;
+    }
+    mixer.bridge(11, &[0, 1])?;
+    mixer.bridge(22, &[2, 3])?;
+    for selected in [Some(11), None, Some(22)] {
+        for key in 0_i16..4 {
+            mixer.push(&key, frame(1000 + key)?)?;
+        }
+        let mixed =
+            mixer.tick_for_bridge_recordings(std::iter::empty(), std::iter::empty(), |id| {
+                Some(id) == selected
+            })?;
+        assert_eq!(
+            mixed.bridges.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            selected.into_iter().collect::<Vec<_>>()
+        );
+        if let Some((id, recording)) = mixed.bridges.first() {
+            let expected = if *id == 11 { 2001 } else { 2005 };
+            assert_eq!(*recording, frame(expected)?);
+        }
+        for (key, heard) in &mixed.channels {
+            assert_eq!(*heard, frame(1000 + (*key ^ 1))?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_bridge_uses_its_highest_negotiated_rate_even_when_that_member_is_silent(
 ) -> Result<(), MediaError> {
     let mut mixer = Mixer::new(3);
