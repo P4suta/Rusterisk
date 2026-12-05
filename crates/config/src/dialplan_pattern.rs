@@ -91,7 +91,7 @@ fn ranks(pattern: &str) -> impl Iterator<Item = (u32, u128)> + '_ {
 }
 
 fn matches(pattern: &str, extension: &str) -> bool {
-    let mut dialed = extension.bytes().filter(|byte| *byte != b'-');
+    let mut dialed = digits(extension);
     for atom in atoms(pattern) {
         match atom {
             Atom::Set(bits) if dialed.next().is_some_and(|byte| bits & bit(byte) != 0) => {}
@@ -151,12 +151,7 @@ impl Dialplan {
                 {
                     best = Some((index, pattern));
                 }
-            } else if step
-                .extension
-                .bytes()
-                .filter(|byte| *byte != b'-')
-                .eq(extension.bytes().filter(|byte| *byte != b'-'))
-            {
+            } else if digits(&step.extension).eq(digits(extension)) {
                 return u16::try_from(index).ok();
             }
         }
@@ -166,6 +161,21 @@ impl Dialplan {
 
 fn digits(extension: &str) -> impl Iterator<Item = u8> + '_ {
     extension.bytes().filter(|byte| *byte != b'-')
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ExtensionKey<'a> {
+    Literal(Vec<u8>),
+    Pattern(&'a str),
+}
+
+impl<'a> From<&'a str> for ExtensionKey<'a> {
+    fn from(extension: &'a str) -> Self {
+        match extension.strip_prefix('_') {
+            Some(pattern) => Self::Pattern(pattern),
+            None => Self::Literal(digits(extension).collect()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

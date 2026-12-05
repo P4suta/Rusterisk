@@ -451,7 +451,7 @@ impl Config {
                         .map(|point| {
                             (
                                 point.context.as_str(),
-                                point.extension.as_str(),
+                                dialplan_pattern::ExtensionKey::from(point.extension.as_str()),
                                 point.priority,
                             )
                         })
@@ -459,7 +459,7 @@ impl Config {
                     plan.steps.retain(|step| {
                         !rejected.contains(&(
                             step.context.as_str(),
-                            step.extension.as_str(),
+                            dialplan_pattern::ExtensionKey::from(step.extension.as_str()),
                             step.priority,
                         ))
                     });

@@ -114,6 +114,47 @@ fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -
 }
 
 #[test]
+fn explain_leaves_aliases_of_rejected_priorities_unresolved() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let plan = concat!(
+        "[office]\n",
+        "exten => 30,1,Goto(101,1)\n",
+        "exten => 31,1,Goto(1-0-1,2)\n",
+        "exten => 32,1,Goto(lobby,101,1)\n",
+        "exten => 101,1,AGI(private-script)\n",
+        "exten => 10-1,1,Dial(PJSIP/ambiguous)\n",
+        "exten => 1-01,1,Dial(PJSIP/also-ambiguous)\n",
+        "exten => 101,2,Dial(PJSIP/charlie)\n",
+        "exten => _10X,1,Dial(PJSIP/pattern-fallback)\n",
+        "[lobby]\n",
+        "exten => 10-1,1,Dial(PJSIP/alice)\n",
+    );
+    settings(root.path(), &listener, plan)?;
+    let output = run(
+        root.path(),
+        &[OsStr::new("--check-config"), OsStr::new("--explain")],
+    )?;
+    assert_eq!(output.status.code(), Some(2));
+    let report = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    for (start, expected) in [
+        ("office/30", "route unresolved in partial dialplan"),
+        ("office/31", "PJSIP/charlie"),
+        ("office/32", "PJSIP/alice"),
+    ] {
+        assert!(
+            report
+                .lines()
+                .any(|line| line.starts_with(start) && line.contains(expected)),
+            "missing {start} -> {expected} in {report}"
+        );
+    }
+    assert!(!report.contains("PJSIP/ambiguous"));
+    assert!(!report.contains("PJSIP/also-ambiguous"));
+    Ok(())
+}
+
+#[test]
 fn explain_identifies_migration_work_and_preserves_the_validation_failure() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
