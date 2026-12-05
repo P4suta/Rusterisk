@@ -1,4 +1,4 @@
-use crate::{journal::Operation, Recorder, StorageError, Store, WaveReader};
+use crate::{recording_lease, validate_name, Recorder, StorageError, Store, WaveReader};
 use rusterisk_api::RecordingIfExists;
 use rusterisk_media::Frame;
 use std::io::{Read, Write};
@@ -16,23 +16,16 @@ impl Store {
         rate: u32,
         policy: RecordingIfExists,
     ) -> Result<RecordingPreparation, StorageError> {
-        let kind = match policy {
-            RecordingIfExists::Fail => "create",
-            RecordingIfExists::Overwrite => "overwrite",
-            RecordingIfExists::Append => "append",
-        };
         let root = self.recordings.parent().ok_or(StorageError::InvalidState)?;
-        let operation = Operation::start(self, name, kind, None)?;
-        match RecordingPreparation::create(root, name, rate, policy) {
-            Ok(mut preparation) => {
-                preparation.recorder.operation = Some(operation);
-                Ok(preparation)
-            }
-            Err(error) => {
-                operation.forget()?;
-                Err(error)
-            }
-        }
+        validate_capture(name, rate)?;
+        RecordingPreparation::start(
+            &self.connection,
+            recording_lease(root)?,
+            root,
+            name,
+            rate,
+            policy,
+        )
     }
 }
 
@@ -43,7 +36,44 @@ impl RecordingPreparation {
         rate: u32,
         policy: RecordingIfExists,
     ) -> Result<Self, StorageError> {
-        let (recorder, source) = Recorder::stage(root, name, rate, policy)?;
+        validate_capture(name, rate)?;
+        if root.try_exists()? {
+            let lease = recording_lease(root)?;
+            if let Some(connection) = crate::schema::current(root)? {
+                return Self::start(&connection, lease, root, name, rate, policy);
+            }
+        }
+        let store = Store::open_checked(root, |version, directory| {
+            if policy == RecordingIfExists::Fail
+                && directory.join(format!("{name}.wav")).try_exists()?
+            {
+                return Err(StorageError::Exists);
+            }
+            if version != 0 {
+                return Err(StorageError::RecoveryRequired);
+            }
+            Ok(())
+        })?;
+        store.prepare_recording(name, rate, policy)
+    }
+
+    fn start(
+        connection: &rusqlite::Connection,
+        lease: std::fs::File,
+        root: &Path,
+        name: &str,
+        rate: u32,
+        policy: RecordingIfExists,
+    ) -> Result<Self, StorageError> {
+        let (recorder, source) = Recorder::stage(
+            connection,
+            lease,
+            root,
+            name,
+            rate,
+            policy,
+            crate::journal::sync_directory,
+        )?;
         Ok(Self { recorder, source })
     }
 
@@ -93,4 +123,12 @@ impl RecordingPreparation {
         }
         Ok(self.recorder)
     }
+}
+
+fn validate_capture(name: &str, rate: u32) -> Result<(), StorageError> {
+    validate_name(name)?;
+    if !matches!(rate, 8000 | 12000 | 16000 | 24000 | 32000 | 44100 | 48000) {
+        return Err(StorageError::InvalidWave);
+    }
+    Ok(())
 }

@@ -3,18 +3,21 @@ use rusterisk_media::Frame;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+mod catalog;
 mod history;
 mod journal;
 mod preparation;
 mod recording_copy;
 mod recording_file;
-pub use history::{CallHistoryChange, CallRecord};
+mod schema;
+pub use history::CallHistoryChange;
 pub use preparation::RecordingPreparation;
 pub use recording_copy::RecordingCopy;
 pub use recording_file::{RecordingChunk, StoredRecordingReader};
+pub use rusterisk_api::history::{CallOutcome, CallRecord};
 
 const MAX_RECORDING: u64 = 1024 * 1024 * 1024;
-const MAX_DIRECTORY_ENTRIES: usize = 4096;
+pub use catalog::{CatalogReconciliation, RecordingListing};
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -24,12 +27,16 @@ pub enum StorageError {
         cleanup: std::io::Error,
     },
     Database(rusqlite::Error),
+    Migration(rusqlite_migration::Error),
+    Precondition,
+    InvalidCursor,
     Media(rusterisk_media::MediaError),
     InvalidName,
     InvalidWave,
     InvalidState,
     Capacity,
     UnknownSchema,
+    RecoveryRequired,
     InUse,
     Exists,
     NotFound,
@@ -47,16 +54,49 @@ impl std::fmt::Display for StorageError {
                 )
             }
             Self::Database(error) => write!(f, "metadata: {error}"),
+            Self::Migration(error) => write!(f, "storage migration: {error}"),
+            Self::InvalidCursor => f.write_str("invalid history cursor"),
+            Self::Precondition => f.write_str("recording publication has changed"),
             Self::Media(error) => write!(f, "{error}"),
             Self::InvalidName => f.write_str("invalid recording or call name"),
             Self::InvalidWave => f.write_str("invalid PCM wave file"),
             Self::InvalidState => f.write_str("invalid storage transition"),
             Self::Capacity => f.write_str("recording capacity exceeded"),
             Self::UnknownSchema => f.write_str("unsupported database schema"),
+            Self::RecoveryRequired => f.write_str("open the store before starting a recording"),
             Self::InUse => f.write_str("storage directory is already in use"),
             Self::Exists => f.write_str("recording already exists"),
             Self::NotFound => f.write_str("recording not found"),
             Self::Unsupported => f.write_str("unsupported recording operation"),
+        }
+    }
+}
+
+impl StorageError {
+    pub fn recording_failure(&self) -> rusterisk_api::diagnosis::RecordingFailure {
+        use rusterisk_api::diagnosis::RecordingFailure;
+        match self {
+            Self::Io(error) if error.kind() == std::io::ErrorKind::StorageFull => {
+                RecordingFailure::DiskFull
+            }
+            Self::Database(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
+            {
+                RecordingFailure::DiskFull
+            }
+            Self::Database(_)
+            | Self::Migration(_)
+            | Self::UnknownSchema
+            | Self::RecoveryRequired => RecordingFailure::Database,
+            Self::Capacity => RecordingFailure::Capacity,
+            Self::Exists | Self::InUse | Self::Precondition => RecordingFailure::Conflict,
+            Self::InvalidWave | Self::Media(_) => RecordingFailure::InvalidAudio,
+            Self::Io(_) | Self::PublicationCleanup { .. } => RecordingFailure::Io,
+            Self::InvalidName
+            | Self::InvalidState
+            | Self::InvalidCursor
+            | Self::NotFound
+            | Self::Unsupported => RecordingFailure::InvalidRequest,
         }
     }
 }
@@ -78,161 +118,91 @@ impl From<rusterisk_media::MediaError> for StorageError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallOutcome {
-    Active,
-    Completed,
-    Interrupted,
+fn parse_outcome(value: &str) -> Result<CallOutcome, StorageError> {
+    match value {
+        "active" => Ok(CallOutcome::Active),
+        "completed" => Ok(CallOutcome::Completed),
+        "interrupted" => Ok(CallOutcome::Interrupted),
+        _ => Err(StorageError::InvalidState),
+    }
 }
 
-impl CallOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Completed => "completed",
-            Self::Interrupted => "interrupted",
-        }
-    }
-    fn parse(value: &str) -> Result<Self, StorageError> {
-        match value {
-            "active" => Ok(Self::Active),
-            "completed" => Ok(Self::Completed),
-            "interrupted" => Ok(Self::Interrupted),
-            _ => Err(StorageError::InvalidState),
-        }
-    }
-}
+#[cfg(test)]
+mod publication_crash;
 
 pub struct Store {
     connection: rusqlite::Connection,
     recordings: PathBuf,
+    existing_data: bool,
     _lock: File,
+}
+
+fn lock_file(path: &Path, shared: bool) -> Result<File, StorageError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let result = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    result.map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => StorageError::InUse,
+        std::fs::TryLockError::Error(error) => StorageError::Io(error),
+    })?;
+    Ok(file)
+}
+
+fn recording_lease(root: &Path) -> Result<File, StorageError> {
+    lock_file(&root.join(".rusterisk-recording-recovery.lock"), true)
 }
 
 impl Store {
     pub fn open(root: &Path) -> Result<Self, StorageError> {
-        std::fs::create_dir_all(root)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(root.join(".rusterisk.lock"))?;
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => StorageError::InUse,
-            std::fs::TryLockError::Error(error) => StorageError::Io(error),
-        })?;
-        let recordings = root.join("recordings");
-        std::fs::create_dir_all(&recordings)?;
-        if std::fs::symlink_metadata(&recordings)?
-            .file_type()
-            .is_symlink()
-        {
-            return Err(StorageError::InvalidName);
-        }
-        let mut connection = rusqlite::Connection::open(root.join("calls.sqlite3"))?;
-        connection.busy_timeout(std::time::Duration::from_secs(2))?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
-        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                let transaction = connection.transaction()?;
-                transaction.execute_batch("CREATE TABLE calls (id TEXT PRIMARY KEY NOT NULL, channel TEXT NOT NULL, generation TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, outcome TEXT NOT NULL CHECK (outcome IN ('active','completed','interrupted'))); CREATE TABLE recordings (name TEXT PRIMARY KEY NOT NULL, format TEXT NOT NULL, outcome TEXT NOT NULL); PRAGMA user_version=2;")?;
-                transaction.commit()?;
-            }
-            1 => {
-                let transaction = connection.transaction()?;
-                transaction.execute_batch("ALTER TABLE calls ADD COLUMN channel TEXT NOT NULL DEFAULT ''; ALTER TABLE calls ADD COLUMN generation TEXT NOT NULL DEFAULT '0'; UPDATE calls SET channel=id; PRAGMA user_version=2;")?;
-                transaction.commit()?;
-            }
-            2 | 3 => {}
-            _ => return Err(StorageError::UnknownSchema),
-        }
-        if version < 3 {
-            journal::migrate(&mut connection)?;
-        }
-        connection.execute("UPDATE calls SET outcome='interrupted', ended_at=COALESCE(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE outcome='active'", [])?;
-        let mut count = 0usize;
-        let mut interrupted = Vec::new();
-        for entry in std::fs::read_dir(&recordings)? {
-            let entry = entry?;
-            count += 1;
-            if count > MAX_DIRECTORY_ENTRIES {
-                return Err(StorageError::Capacity);
-            }
-            if entry.file_type()?.is_symlink() {
-                return Err(StorageError::InvalidName);
-            }
-            if entry.path().extension().is_some_and(|value| {
-                value == "partial"
-                    || value == "replacement"
-                    || value == "append"
-                    || value == "copying"
-            }) {
-                interrupted.push(entry.path());
-            }
-        }
-        journal::replay::pending(&mut connection, &recordings)?;
-        for path in interrupted {
-            if !path.try_exists()? {
-                continue;
-            }
-            if path.extension().is_some_and(|value| value == "copying") {
-                std::fs::remove_file(path)?;
-                continue;
-            }
-            if !recover(&path)? {
-                continue;
-            }
-            let name = path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .ok_or(StorageError::InvalidName)?;
-            connection.execute("INSERT INTO recordings (name,format,outcome) VALUES (?1,'wav','interrupted') ON CONFLICT(name) DO UPDATE SET outcome='interrupted'", [name])?;
-        }
-        let mut store = Self {
-            connection,
-            recordings,
-            _lock: lock,
-        };
-        store.reconcile_recordings()?;
-        Ok(store)
+        Self::open_checked(root, |_, _| Ok(()))
     }
 
-    fn reconcile_recordings(&mut self) -> Result<(), StorageError> {
-        let recordings = self.recordings()?;
-        if recordings.is_empty() {
-            self.connection.execute("DELETE FROM recordings", [])?;
-            return Ok(());
-        }
-        let transaction = self.connection.transaction()?;
-        transaction.execute_batch(
-            "CREATE TEMP TABLE published_recordings (name TEXT PRIMARY KEY NOT NULL)",
-        )?;
-        {
-            let mut insert = transaction.prepare("INSERT INTO published_recordings VALUES (?1)")?;
-            for recording in recordings {
-                let path = self.recordings.join(format!("{}.wav", recording.name));
-                match WaveReader::open(&path) {
-                    Ok(_) => {
-                        insert.execute([&recording.name])?;
-                    }
-                    Err(StorageError::InvalidWave) => {}
-                    Err(StorageError::Io(error))
-                        if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
-                    Err(error) => return Err(error),
-                }
+    fn open_checked(
+        root: &Path,
+        check: impl FnOnce(i64, &Path) -> Result<(), StorageError>,
+    ) -> Result<Self, StorageError> {
+        std::fs::create_dir_all(root)?;
+        let lock = lock_file(&root.join(".rusterisk.lock"), false)?;
+        let _recovery = lock_file(&root.join(".rusterisk-recording-recovery.lock"), false)?;
+        let (mut connection, version) = schema::connect(&root.join("calls.sqlite3"))?;
+        let recordings = root.join("recordings");
+        check(version, &recordings)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        let new_directory = match std::fs::create_dir(&recordings) {
+            Ok(()) => {
+                journal::sync_directory(root)?;
+                true
             }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !std::fs::symlink_metadata(&recordings)?.is_dir() {
+            return Err(StorageError::InvalidName);
         }
-        transaction.execute_batch(
-            "INSERT OR IGNORE INTO recordings (name, format, outcome)
-                 SELECT name, 'wav', 'completed' FROM published_recordings;
-             DELETE FROM recordings WHERE name NOT IN (SELECT name FROM published_recordings);
-             DROP TABLE published_recordings;",
-        )?;
-        transaction.commit()?;
-        Ok(())
+        schema::migrate(&mut connection, version, &recordings)?;
+        let existing_data = !(version == 0 && new_directory);
+        if existing_data {
+            connection.execute("UPDATE calls SET outcome='interrupted', ended_at=COALESCE(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE outcome='active'", [])?;
+            journal::import_stages(&mut connection, &recordings)?;
+            journal::replay::pending(&mut connection, &recordings)?;
+        } else {
+            connection.execute("DELETE FROM staging_import", [])?;
+        }
+        Ok(Self {
+            connection,
+            recordings,
+            existing_data,
+            _lock: lock,
+        })
     }
 
     pub fn start_call(&mut self, id: &str, timestamp: &str) -> Result<(), StorageError> {
@@ -241,8 +211,8 @@ impl Store {
             return Err(StorageError::Capacity);
         }
         self.connection.execute(
-            "INSERT INTO calls (id,channel,generation,started_at,outcome) VALUES (?1,?1,'0',?2,'active')",
-            (id, timestamp),
+            "INSERT INTO calls (id,channel,generation,started_at,started_order,outcome) VALUES (?1,?1,'0',?2,?3,'active')",
+            (id, timestamp, schema::history_order(timestamp)),
         )?;
         Ok(())
     }
@@ -272,7 +242,7 @@ impl Store {
                 .query_row("SELECT outcome FROM calls WHERE id=?1", [id], |row| {
                     row.get(0)
                 })?;
-        CallOutcome::parse(&value)
+        parse_outcome(&value)
     }
 
     pub fn recording_finished(&mut self, name: &str) -> Result<(), StorageError> {
@@ -293,6 +263,42 @@ impl Store {
         StoredRecordingReader::open(&recording_path(&self.recordings, name)?)
     }
 
+    pub fn open_archive(
+        &self,
+        name: &str,
+    ) -> Result<(StoredRecordingReader, String), StorageError> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM recording_operations WHERE name=?1 AND phase IN ('publishing','deleting'))", [name], |row| row.get(0))?;
+        if pending {
+            return Err(StorageError::Exists);
+        }
+        let reader = self.open_recording(name)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO recordings(name,format,outcome) VALUES (?1,'wav','completed')",
+            [name],
+        )?;
+        let generation = tx.query_row(
+            "SELECT generation FROM recordings WHERE name=?1",
+            [name],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok((reader, generation))
+    }
+
+    pub fn release_archive(&mut self, name: &str, generation: &str) -> Result<(), StorageError> {
+        let id = journal::begin_deletion(
+            &mut self.connection,
+            &self.recordings,
+            name,
+            Some(generation),
+        )?;
+        journal::unlink(&mut self.connection, &self.recordings, name, id)
+    }
+
     pub fn prepare_recording_copy(
         &self,
         source: &str,
@@ -302,35 +308,21 @@ impl Store {
     }
 
     pub fn delete_recording(&mut self, name: &str) -> Result<(), StorageError> {
-        let id = journal::begin_deletion(&mut self.connection, &self.recordings, name)?;
+        let id = journal::begin_deletion(&mut self.connection, &self.recordings, name, None)?;
         journal::unlink(&mut self.connection, &self.recordings, name, id)
     }
 
     pub fn recordings(&self) -> Result<Vec<rusterisk_api::StoredRecording>, StorageError> {
+        let mut listing = self.recording_listing()?;
+        while !listing.scan_batch()? {}
         let mut output = Vec::new();
-        for (index, entry) in std::fs::read_dir(&self.recordings)?.enumerate() {
-            let entry = entry?;
-            if index >= MAX_DIRECTORY_ENTRIES {
-                return Err(StorageError::Capacity);
+        loop {
+            let page = listing.next_page()?;
+            if page.is_empty() {
+                return Ok(output);
             }
-            if entry.file_type()?.is_file()
-                && entry.path().extension().is_some_and(|value| value == "wav")
-            {
-                let name = entry
-                    .path()
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .ok_or(StorageError::InvalidName)?
-                    .to_owned();
-                validate_name(&name)?;
-                output.push(rusterisk_api::StoredRecording {
-                    name,
-                    format: "wav".into(),
-                });
-            }
+            output.extend(page);
         }
-        output.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(output)
     }
 }
 
@@ -358,18 +350,6 @@ fn recording_io_error(error: std::io::Error) -> StorageError {
     } else {
         StorageError::Io(error)
     }
-}
-
-fn reserve_directory_entries(directory: &Path, additional: usize) -> Result<(), StorageError> {
-    let mut count = additional;
-    for entry in std::fs::read_dir(directory)? {
-        entry?;
-        count = count.checked_add(1).ok_or(StorageError::Capacity)?;
-        if count > MAX_DIRECTORY_ENTRIES {
-            return Err(StorageError::Capacity);
-        }
-    }
-    Ok(())
 }
 
 fn header(rate: u32, bytes: u32) -> [u8; 44] {
@@ -405,7 +385,8 @@ fn read_header(file: &mut File) -> Result<(u32, u32), StorageError> {
 }
 
 pub struct Recorder {
-    operation: Option<journal::Operation>,
+    _lease: File,
+    operation: journal::Operation,
     file: File,
     path: PathBuf,
     rate: u32,
@@ -439,15 +420,14 @@ impl Recorder {
     }
 
     fn stage(
+        connection: &rusqlite::Connection,
+        lease: File,
         root: &Path,
         name: &str,
         rate: u32,
         policy: RecordingIfExists,
+        sync_stage: impl FnOnce(&Path) -> Result<(), StorageError>,
     ) -> Result<(Self, Option<WaveReader>), StorageError> {
-        validate_name(name)?;
-        if !matches!(rate, 8000 | 12000 | 16000 | 24000 | 32000 | 44100 | 48000) {
-            return Err(StorageError::InvalidWave);
-        }
         let publication = match policy {
             RecordingIfExists::Fail => Publication::Create,
             RecordingIfExists::Overwrite | RecordingIfExists::Append => Publication::Replace,
@@ -465,10 +445,10 @@ impl Recorder {
         {
             return Err(StorageError::Exists);
         }
-        let (extension, additional) = match policy {
-            RecordingIfExists::Fail => ("partial", 2),
-            RecordingIfExists::Overwrite => ("replacement", 1),
-            RecordingIfExists::Append => ("append", 1),
+        let extension = match policy {
+            RecordingIfExists::Fail => "partial",
+            RecordingIfExists::Overwrite => "replacement",
+            RecordingIfExists::Append => "append",
         };
         for staging in ["partial", "replacement", "append", "copying"] {
             if directory.join(format!("{name}.{staging}")).try_exists()? {
@@ -491,33 +471,47 @@ impl Recorder {
         } else {
             None
         };
-        reserve_directory_entries(&directory, additional)?;
         let path = directory.join(format!("{name}.{extension}"));
-        let mut file = OpenOptions::new()
+        let operation = journal::Operation::capture(connection, root, name, policy)?;
+        let opened = OpenOptions::new()
             .create_new(true)
             .write(true)
             .read(true)
-            .open(&path)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
+            .open(&path);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(error) => {
+                operation.forget()?;
+                return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
                     StorageError::Exists
                 } else {
-                    StorageError::Io(error)
-                }
-            })?;
-        file.write_all(&header(
-            rate,
-            source.as_ref().map(|source| source.remaining).unwrap_or(0),
-        ))?;
-        file.sync_all()?;
+                    error.into()
+                });
+            }
+        };
+        let prefix_bytes = source.as_ref().map(|source| source.remaining).unwrap_or(0);
+        if let Err(error) = file
+            .write_all(&header(rate, prefix_bytes))
+            .and_then(|()| file.sync_all())
+            .map_err(StorageError::Io)
+            .and_then(|()| sync_stage(&directory))
+        {
+            operation.cancelling()?;
+            drop(file);
+            std::fs::remove_file(&path)?;
+            journal::sync_directory(&directory)?;
+            operation.forget()?;
+            return Err(error);
+        }
         Ok((
             Self {
-                operation: None,
+                _lease: lease,
+                operation,
                 file,
                 path,
                 rate,
                 bytes: 0,
-                prefix_bytes: source.as_ref().map(|source| source.remaining).unwrap_or(0),
+                prefix_bytes,
                 publication,
             },
             source,
@@ -551,10 +545,8 @@ impl Recorder {
         let samples = milliseconds.saturating_mul(u64::from(self.rate)) / 1000;
         let trim = samples.saturating_mul(2).min(u64::from(maximum));
         self.bytes -= trim as u32;
-        if let Some(operation) = &self.operation {
-            self.file.sync_all()?;
-            operation.publishing(Some(self.rate), self.bytes)?;
-        }
+        self.file.sync_all()?;
+        self.operation.publishing(Some(self.rate), self.bytes)?;
         self.file.set_len(u64::from(self.bytes) + 44)?;
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&header(self.rate, self.bytes))?;
@@ -568,26 +560,17 @@ impl Recorder {
             }
             Publication::Replace => std::fs::rename(&self.path, &destination)?,
         }
-        if let Some(operation) = self.operation {
-            #[cfg(unix)]
-            File::open(destination.parent().ok_or(StorageError::InvalidState)?)?.sync_all()?;
-            operation.completed()?;
-        }
+        journal::sync_directory(destination.parent().ok_or(StorageError::InvalidState)?)?;
+        self.operation.completed()?;
         Ok(destination)
     }
 
     pub fn cancel(self) -> Result<(), StorageError> {
-        if let Some(operation) = &self.operation {
-            operation.cancelling()?;
-        }
+        self.operation.cancelling()?;
         drop(self.file);
         std::fs::remove_file(&self.path)?;
-        if let Some(operation) = self.operation {
-            #[cfg(unix)]
-            File::open(self.path.parent().ok_or(StorageError::InvalidState)?)?.sync_all()?;
-            operation.forget()?;
-        }
-        Ok(())
+        journal::sync_directory(self.path.parent().ok_or(StorageError::InvalidState)?)?;
+        self.operation.forget()
     }
 }
 
@@ -714,6 +697,41 @@ impl WaveReader {
         self.remaining -= size as u32;
         Ok(Some(Frame::new(&samples[..size / 2], self.rate)?))
     }
+}
+
+#[test]
+fn a_full_database_rejects_recording_intent_before_replacing_published_audio(
+) -> Result<(), StorageError> {
+    use rusterisk_api::{diagnosis::RecordingFailure, RecordingIfExists};
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let mut recording = store.prepare_recording("clip", 8000, RecordingIfExists::Fail)?;
+    recording.write(Frame::new(&[4321; 160], 8000)?)?;
+    let path = recording.finish()?;
+    let bytes = std::fs::read(&path)?;
+    let token = store.open_archive("clip")?.1;
+    store.connection.execute_batch("CREATE TABLE filler(data BLOB); CREATE TRIGGER grow_intent AFTER INSERT ON recording_operations BEGIN INSERT INTO filler VALUES (zeroblob(1048576)); END;")?;
+    let pages: u32 = store
+        .connection
+        .pragma_query_value(None, "page_count", |row| row.get(0))?;
+    store
+        .connection
+        .pragma_update(None, "max_page_count", pages)?;
+    let result = store.prepare_recording("clip", 8000, RecordingIfExists::Overwrite);
+    assert!(
+        matches!(result, Err(ref error) if error.recording_failure() == RecordingFailure::DiskFull)
+    );
+    assert_eq!(std::fs::read(&path)?, bytes);
+    assert!(!path.with_extension("replacement").try_exists()?);
+    assert_eq!(store.open_archive("clip")?.1, token);
+    store.connection.execute_batch("DROP TRIGGER grow_intent")?;
+    drop(store);
+    let reopened = Store::open(directory.path())?;
+    reopened
+        .prepare_recording("clip", 8000, RecordingIfExists::Overwrite)?
+        .finish()?;
+    assert_ne!(reopened.open_archive("clip")?.1, token);
+    Ok(())
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use crate::media::{PlaybackControl, RecordingEnd};
 use crate::{Action, ControlError, Controller, Credentials, Outcome};
 use axum::{
-    body::{Body, Bytes},
+    body::Bytes,
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -20,6 +20,7 @@ mod observation;
 mod recording;
 mod request_body;
 mod rtp_observation;
+mod storage;
 mod test_call;
 
 pub fn router(controller: Controller) -> Router {
@@ -44,6 +45,7 @@ pub(crate) fn with_management(
     media: Option<crate::media::MediaPort>,
 ) -> Router {
     application
+        .merge(storage::router(controller.clone()))
         .merge(configuration::router(controller.clone()))
         .merge(observation::router(controller.clone()))
         .merge(diagnosis::router(controller.clone()))
@@ -98,18 +100,7 @@ pub(crate) fn router_for_scheme(controller: Controller, scheme: HttpScheme) -> R
 }
 
 pub(crate) fn error(error: ControlError) -> Response {
-    let status = match error.status() {
-        400 => StatusCode::BAD_REQUEST,
-        401 => StatusCode::UNAUTHORIZED,
-        403 => StatusCode::FORBIDDEN,
-        404 => StatusCode::NOT_FOUND,
-        409 => StatusCode::CONFLICT,
-        412 => StatusCode::PRECONDITION_FAILED,
-        422 => StatusCode::UNPROCESSABLE_ENTITY,
-        501 => StatusCode::NOT_IMPLEMENTED,
-        503 => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (
         status,
         Json(rusterisk_api::ApiError {
@@ -597,20 +588,12 @@ async fn dispatch(
         _ => None,
     };
     if let Some(operation) = stored {
-        return match controller
-            .stored_recording(credentials, origin, operation)
-            .await?
-        {
-            crate::StoredRecordingResponse::Json(outcome) => response(outcome),
-            crate::StoredRecordingResponse::File(file) => {
-                let length = file.length();
-                Response::builder()
-                    .header(axum::http::header::CONTENT_TYPE, "audio/wav")
-                    .header(axum::http::header::CONTENT_LENGTH, length)
-                    .body(Body::from_stream(file.into_stream()))
-                    .map_err(|error| ControlError::Encoding(error.to_string()))
-            }
-        };
+        return storage::reply(
+            controller
+                .stored_recording(credentials, origin, operation)
+                .await?,
+        )
+        .await;
     }
     let action = match (method.as_str(), segments.as_slice()) {
         ("POST", ["ari", "channels", "externalMedia"]) => external_media::action(parameters)?,

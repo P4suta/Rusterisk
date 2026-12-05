@@ -1,0 +1,3 @@
+ALTER TABLE calls ADD COLUMN channel TEXT NOT NULL DEFAULT '';
+ALTER TABLE calls ADD COLUMN generation TEXT NOT NULL DEFAULT '0';
+UPDATE calls SET channel=id;

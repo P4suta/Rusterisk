@@ -47,6 +47,7 @@ mod websocket_profiles;
 pub(crate) use call_lifetime::CallLease;
 use history::HistoryRecorder;
 pub use media_connections::{ClaimedMediaConnection, MediaConnectionLease};
+pub(crate) use stored_recordings::failure as stored_recording_error;
 pub(crate) use stored_recordings::Operation as StoredRecordingOperation;
 pub(crate) use stored_recordings::Response as StoredRecordingResponse;
 mod sounds;

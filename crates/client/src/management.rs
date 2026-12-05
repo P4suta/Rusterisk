@@ -56,6 +56,38 @@ impl Client {
         Self::decode_response(response).await
     }
 
+    pub async fn call_history(
+        &self,
+        limit: Option<u16>,
+        cursor: Option<&str>,
+    ) -> Result<api::history::CallHistoryPage, Error> {
+        let limit = limit.unwrap_or(api::history::DEFAULT_LIMIT);
+        if !(1..=api::history::MAX_LIMIT).contains(&limit)
+            || cursor.is_some_and(|value| value.len() > api::history::MAX_CURSOR_BYTES)
+        {
+            return Err(Error::Invalid("invalid call history page"));
+        }
+        let mut request = self
+            .prepare_management_request(api::ManagementOperation::CallHistory, &[])?
+            .build()?;
+        {
+            let mut query = request.url_mut().query_pairs_mut();
+            query.append_pair("limit", &limit.to_string());
+            if let Some(cursor) = cursor {
+                query.append_pair("cursor", cursor);
+            }
+        }
+        Self::decode_response(self.http.execute(request).await?).await
+    }
+
+    pub async fn observe_runtime(&self) -> Result<api::diagnosis::RuntimeObservation, Error> {
+        let response = self
+            .prepare_management_request(api::ManagementOperation::DiagnoseRuntime, &[])?
+            .send()
+            .await?;
+        Self::decode_response(response).await
+    }
+
     pub async fn diagnose_runtime(&self) -> Result<api::diagnosis::RuntimeActivity, Error> {
         let response = self
             .prepare_management_request(api::ManagementOperation::DiagnoseRuntime, &[])?
@@ -160,6 +192,46 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn runtime_observation_distinguishes_missing_measurements_from_measured_zero(
+    ) -> Result<(), Error> {
+        use axum::{routing::get, Json, Router};
+        use std::future::IntoFuture;
+        for measured in [false, true] {
+            let activity = api::diagnosis::LoopActivity::default();
+            let mut body =
+                serde_json::json!({"control": activity, "signaling": activity, "media": activity});
+            if measured {
+                body["call_slots"] = serde_json::json!(api::diagnosis::CallSlots::default());
+                body["storage"] = serde_json::json!(api::diagnosis::StorageObservation::default());
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            let route = api::ManagementOperation::DiagnoseRuntime.metadata().path;
+            let app = Router::new().route(route, get(move || async move { Json(body) }));
+            let task = tokio::spawn(axum::serve(listener, app).into_future());
+            let observed = Client::new(&format!("http://{address}"), "reader", "password")?
+                .observe_runtime()
+                .await;
+            task.abort();
+            match task.await {
+                Err(error) if error.is_cancelled() => {}
+                Ok(result) => result?,
+                Err(_) => return Err(Error::Closed),
+            }
+            let observed = observed?;
+            assert_eq!(
+                observed.call_slots.map(|slots| slots.active),
+                measured.then_some(0)
+            );
+            assert_eq!(
+                observed.storage.map(|storage| storage.failed_recordings),
+                measured.then_some(0)
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn capabilities_use_the_authenticated_management_route() -> Result<(), Error> {

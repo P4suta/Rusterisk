@@ -319,8 +319,10 @@ async fn recovery(previous: Option<&Path>, next: &Path) -> Result<(), ControlErr
             let db = rusqlite::Connection::open(data.join("calls.sqlite3")).map_err(failure)?;
             if previous.is_some() {
                 let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(failure)?;
-                assert_eq!(version, 2);
-                return Ok(());
+                assert!(matches!(version, 2 | 3), "unexpected released schema {version}");
+                if version == 2 {
+                    return Ok(());
+                }
             }
             let writing: u32 = db.query_row(
                 "SELECT count(*) FROM recording_operations WHERE name='interrupted' AND operation='create' AND phase='writing'",

@@ -60,12 +60,18 @@ impl ServerContainerBuildPlan {
 
     pub fn step(&self, phase: ServerBuildPhase) -> Step {
         let cargo = self.cargo.step(phase);
+        let (memory, memory_swap) = match (self.cargo.target(), phase) {
+            (ServerTarget::LinuxArm64, ServerBuildPhase::Build) => {
+                ("--memory=4g", "--memory-swap=4g")
+            }
+            _ => ("--memory=2g", "--memory-swap=2g"),
+        };
         let mut arguments = [
             "run",
             "--rm",
             "--cpus=2",
-            "--memory=2g",
-            "--memory-swap=2g",
+            memory,
+            memory_swap,
             "--pids-limit=256",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",

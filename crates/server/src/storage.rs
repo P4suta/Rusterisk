@@ -11,8 +11,11 @@ mod playback;
 pub use history::HistoryReceipt;
 pub use music::MusicSelection;
 pub(crate) use music::{MusicCursor, MusicPreparationError, PreparedMusic};
+mod catalog;
 mod copy;
 mod file;
+mod listing;
+pub use listing::RecordingList;
 mod recording;
 mod sounds;
 mod stored;
@@ -67,6 +70,9 @@ impl From<std::io::Error> for WorkerError {
 }
 
 enum Command {
+    Observation {
+        reply: oneshot::Sender<Result<rusterisk_api::diagnosis::StorageObservation, StorageError>>,
+    },
     History {
         changes: Vec<CallHistoryChange>,
         reply: oneshot::Sender<Result<(), StorageError>>,
@@ -181,9 +187,39 @@ impl StoragePort {
         receive(response).await
     }
 
-    pub async fn recordings(&self) -> Result<Vec<StoredRecording>, WorkerError> {
+    pub async fn history_page(
+        &self,
+        limit: u16,
+        cursor: Option<String>,
+    ) -> Result<rusterisk_api::history::CallHistoryPage, WorkerError> {
         let (reply, response) = oneshot::channel();
-        self.send_stored(StoredCommand::List { reply })?;
+        self.send_stored(StoredCommand::HistoryPage {
+            limit,
+            cursor,
+            reply,
+        })?;
+        receive(response).await
+    }
+
+    pub async fn release_archive(
+        &self,
+        name: ChannelId,
+        generation: String,
+    ) -> Result<(), WorkerError> {
+        let (reply, response) = oneshot::channel();
+        self.send_stored(StoredCommand::Release {
+            name,
+            generation,
+            reply,
+        })?;
+        receive(response).await
+    }
+
+    pub async fn storage_observation(
+        &self,
+    ) -> Result<rusterisk_api::diagnosis::StorageObservation, WorkerError> {
+        let (reply, response) = oneshot::channel();
+        self.send(Command::Observation { reply })?;
         receive(response).await
     }
 
@@ -226,6 +262,7 @@ fn command(
     command: Command,
 ) {
     match command {
+        Command::Observation { reply } => respond(reply, Ok(recordings.observation())),
         Command::History { changes, reply } => {
             if !reply.is_closed() {
                 respond(reply, store.apply_history(&changes));
@@ -286,7 +323,10 @@ fn command(
             if !reply.is_closed() {
                 match recordings.begin(store, name, rate, policy, input, lifetime) {
                     Ok(key) => recordings.admit(key, reply),
-                    Err(error) => respond(reply, Err(error)),
+                    Err(error) => {
+                        recordings.failed(&error);
+                        respond(reply, Err(error));
+                    }
                 }
             }
         }
@@ -330,6 +370,7 @@ fn serve(
     let mut recordings = RecordingSet::new(messages);
     let mut playbacks = PlaybackSet::new(root.clone());
     let mut files = FileSet::new();
+    let mut reconciliation = catalog::CatalogWork::start(&store);
     loop {
         if *stop.borrow() {
             commands.close();
@@ -360,8 +401,8 @@ fn serve(
         }
         if !recordings.is_preparing()
             && !playbacks.is_preparing()
-            && !files.is_copying()
-            && wakes.blocking_recv().is_none()
+            && !files.needs_turn()
+            && !reconciliation.wait(&mut wakes)
         {
             files.close();
             break;
@@ -414,6 +455,7 @@ fn serve(
         recordings.pump();
         playbacks.pump();
         files.pump();
+        reconciliation.advance(&mut store);
     }
 }
 
@@ -443,9 +485,11 @@ impl StorageWorker {
             stop: stopped.clone(),
             wake: wake.clone(),
         };
+        let runtime = tokio::runtime::Handle::current();
         let thread = std::thread::Builder::new()
             .name("rusterisk-storage".into())
             .spawn(move || {
+                let _runtime = runtime.enter();
                 match Store::open(&root) {
                     Ok(store) => {
                         if ready.send(Ok(())).is_ok() {
@@ -476,7 +520,11 @@ impl StorageWorker {
             stop,
             wake,
         };
-        match receive(startup).await {
+        let initialized = startup
+            .await
+            .map_err(|_| WorkerError::Closed)
+            .and_then(|result| result.map_err(WorkerError::Storage));
+        match initialized {
             Ok(()) => Ok((port, worker)),
             Err(primary) => {
                 if let Err(cleanup) = worker.close().await {
@@ -611,7 +659,10 @@ mod tests {
         let mut responses = Vec::new();
         for _ in 0..16 {
             let (reply, response) = tokio::sync::oneshot::channel();
-            port.send_stored(StoredCommand::List { reply })?;
+            port.send_stored(StoredCommand::List {
+                output: mpsc::channel(1).0,
+                reply,
+            })?;
             responses.push(response);
         }
         assert_eq!(commands.capacity(), 64);
@@ -619,7 +670,10 @@ mod tests {
         assert_eq!(stored_receiver.len(), 16);
         let (reply, _response) = tokio::sync::oneshot::channel();
         assert!(matches!(
-            port.send_stored(StoredCommand::List { reply }),
+            port.send_stored(StoredCommand::List {
+                output: mpsc::channel(1).0,
+                reply
+            }),
             Err(WorkerError::Capacity)
         ));
         assert_eq!(responses.len(), 16);

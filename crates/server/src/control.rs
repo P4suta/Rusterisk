@@ -57,6 +57,7 @@ pub enum ControlError {
     BridgeExists(ChannelId),
     Conflict(&'static str),
     InvalidState(&'static str),
+    PreconditionRequired,
     Unprocessable(&'static str),
     Capacity,
     ServiceClosed,
@@ -82,6 +83,7 @@ impl ControlError {
             Self::NotFound(_) | Self::EndpointTechnology(_) => 404,
             Self::Conflict(_) | Self::BridgeExists(_) => 409,
             Self::InvalidState(_) => 412,
+            Self::PreconditionRequired => axum::http::StatusCode::PRECONDITION_REQUIRED.as_u16(),
             Self::Unprocessable(_) | Self::Configuration(_) => 422,
             Self::Capacity | Self::ServiceClosed => 503,
             Self::Unauthorized => 401,
@@ -107,6 +109,9 @@ impl std::fmt::Display for ControlError {
             Self::Capacity => f.write_str("Resource capacity exceeded"),
             Self::ServiceClosed => f.write_str("Service stopped"),
             Self::Unauthorized => f.write_str("Authentication required"),
+            Self::PreconditionRequired => {
+                f.write_str("Supply the archived publication ETag in If-Match")
+            }
             Self::Forbidden => f.write_str("Operation forbidden"),
             Self::Unsupported => f.write_str("Operation not supported"),
             Self::Configuration(error) => std::fmt::Display::fmt(error, f),

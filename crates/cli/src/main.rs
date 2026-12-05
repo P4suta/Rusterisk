@@ -12,6 +12,9 @@ const HELP: &str = concat!(
     "  endpoint TECH/RESOURCE  Inspect one endpoint route.\n",
     "  channels                List active call legs and their bridges.\n",
     "  channel ID              Inspect one call leg and its bridges.\n",
+    "  history [--limit N] [--cursor CURSOR]  Read a page of call history.\n",
+    "  recordings archive NAME --output-dir DIR  Verify and release a recorded publication.\n",
+    "  doctor storage          Show recording capacity and failures.\n",
     "  doctor extension CONTEXT NUMBER  Diagnose a dialplan route.\n",
     "  doctor runtime          Show processing turns, late deadlines, and drops.\n",
     "  doctor channel ID       Diagnose signaling and sample packet traffic.\n",
@@ -96,6 +99,8 @@ fn execute(arguments: impl Iterator<Item = OsString>) -> Result<(), UsageError> 
                 | "profiles"
                 | "watch"
                 | "doctor"
+                | "recordings"
+                | "history"
                 | "test-call"
         ) && arguments
             .peek()
@@ -105,6 +110,44 @@ fn execute(arguments: impl Iterator<Item = OsString>) -> Result<(), UsageError> 
         return Ok(());
     }
     let command = match name {
+        "history" => {
+            let ([limit, cursor], options, json) =
+                storage_options(arguments, ["--limit", "--cursor"])?;
+            let limit = match limit {
+                Some(value) => value
+                    .to_str()
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .filter(|v| (1..=MAX_HISTORY_PAGE).contains(v))
+                    .ok_or_else(|| (2, "Supply a page size of 1 to 256".into()))?,
+                None => DEFAULT_HISTORY_PAGE,
+            };
+            let cursor = cursor
+                .map(|value| {
+                    value
+                        .into_string()
+                        .map_err(|_| (2, "Invalid history cursor".to_owned()))
+                })
+                .transpose()?;
+            let message = rusterisk_cli::history(&options, limit, cursor.as_deref(), json)
+                .map_err(|e| (e.exit_status(), e.to_string()))?;
+            println!("{message}");
+            return Ok(());
+        }
+        "recordings" => {
+            if target(&mut arguments)? != "archive" {
+                return Err((2, "Select recordings archive".into()));
+            }
+            let recording = target(&mut arguments)?;
+            let ([output], options, json) = storage_options(arguments, ["--output-dir"])?;
+            let output = output.ok_or_else(|| (2, "Supply --output-dir DIR".to_owned()))?;
+            if json {
+                return Err((2, "Use --json with an inspection command".into()));
+            }
+            let path = rusterisk_cli::archive(&options, &recording, std::path::Path::new(&output))
+                .map_err(|e| (e.exit_status(), e.to_string()))?;
+            println!("{}", path.display());
+            return Ok(());
+        }
         "test-call" => {
             let selected = target(&mut arguments)?;
             let resource = selected
@@ -145,6 +188,7 @@ fn execute(arguments: impl Iterator<Item = OsString>) -> Result<(), UsageError> 
             let resource = target(&mut arguments)?;
             match resource.as_str() {
                 "runtime" => Command::Diagnose(Doctor::Runtime),
+                "storage" => Command::Diagnose(Doctor::Storage),
                 "channel" => {
                     let channel = target(&mut arguments)?;
                     if !segment(&channel) {
@@ -169,7 +213,7 @@ fn execute(arguments: impl Iterator<Item = OsString>) -> Result<(), UsageError> 
                 _ => {
                     return Err((
                         2,
-                        "Select runtime, channel, or extension to diagnose".to_owned(),
+                        "Select storage, runtime, channel, or extension to diagnose".to_owned(),
                     ))
                 }
             }
@@ -226,6 +270,48 @@ fn main() -> ExitCode {
     }
 }
 
+const MAX_REMOTE_ARGUMENTS: usize = 12;
+const MAX_STORAGE_OPTION_BYTES: usize = 4096;
+const MAX_HISTORY_PAGE: u16 = 256;
+const DEFAULT_HISTORY_PAGE: u16 = 50;
+
+fn storage_options<const N: usize>(
+    mut args: impl Iterator<Item = OsString>,
+    names: [&str; N],
+) -> Result<([Option<OsString>; N], RemoteOptions, bool), UsageError> {
+    let mut values = std::array::from_fn(|_| None);
+    let mut remote = Vec::new();
+    while let Some(arg) = args.next() {
+        if let Some(index) = names.iter().position(|name| arg == *name) {
+            if values[index].is_some() {
+                return Err((2, format!("Duplicate {}", names[index])));
+            }
+            values[index] = Some(
+                args.next()
+                    .filter(|v| {
+                        !v.is_empty() && v.as_encoded_bytes().len() <= MAX_STORAGE_OPTION_BYTES
+                    })
+                    .ok_or_else(|| (2, format!("Supply a value for {}", names[index])))?,
+            );
+        } else {
+            let value = matches!(arg.to_str(), Some("--server" | "--username" | "--profile"));
+            remote.push(arg);
+            if value {
+                remote.push(
+                    args.next()
+                        .ok_or_else(|| (2, "Missing remote option value".to_owned()))?,
+                );
+            }
+            if remote.len() > MAX_REMOTE_ARGUMENTS {
+                return Err((2, "Too many command options".into()));
+            }
+        }
+    }
+    let (options, json) =
+        RemoteOptions::parse_with_output(remote.into_iter()).map_err(|e| (2, e.to_string()))?;
+    Ok((values, options, json))
+}
+
 fn test_options(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<(u16, Vec<OsString>), UsageError> {
@@ -251,7 +337,7 @@ fn test_options(
                         .ok_or_else(|| (2, "Missing remote option value".to_owned()))?,
                 );
             }
-            if remote.len() > 12 {
+            if remote.len() > MAX_REMOTE_ARGUMENTS {
                 return Err((2, "Too many test call options".to_owned()));
             }
         }

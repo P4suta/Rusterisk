@@ -1,13 +1,11 @@
-use crate::{
-    journal::Operation, reserve_directory_entries, validate_name, StorageError, Store,
-    StoredRecordingReader,
-};
+use crate::{journal::Operation, validate_name, StorageError, Store, StoredRecordingReader};
 use rusterisk_api::StoredRecording;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 
 pub struct RecordingCopy {
+    _lease: File,
     operation: Operation,
     source: Option<StoredRecordingReader>,
     file: File,
@@ -23,6 +21,7 @@ impl RecordingCopy {
     ) -> Result<Self, StorageError> {
         let source = store.open_recording(source_name)?;
         let directory = &store.recordings;
+        let lease = crate::recording_lease(directory.parent().ok_or(StorageError::InvalidState)?)?;
         validate_name(name)?;
         for extension in ["wav", "partial", "replacement", "append", "copying"] {
             match std::fs::symlink_metadata(directory.join(format!("{name}.{extension}"))) {
@@ -37,9 +36,8 @@ impl RecordingCopy {
                 Err(error) => return Err(StorageError::Io(error)),
             }
         }
-        reserve_directory_entries(directory, 2)?;
         let path = directory.join(format!("{name}.copying"));
-        let operation = Operation::start(store, name, "copy", Some(source_name))?;
+        let operation = Operation::copy(store, name, source_name)?;
         let opened = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -59,6 +57,7 @@ impl RecordingCopy {
             }
         };
         Ok(Self {
+            _lease: lease,
             operation,
             source: Some(source),
             file,
@@ -102,13 +101,15 @@ impl RecordingCopy {
                 return Err(StorageError::PublicationCleanup { operation, cleanup });
             }
             (Err(error), Ok(())) => {
+                crate::journal::sync_directory(
+                    self.path.parent().ok_or(StorageError::InvalidState)?,
+                )?;
                 self.operation.forget()?;
                 return Err(StorageError::Io(error));
             }
             (Ok(()), Err(error)) => return Err(StorageError::Io(error)),
         }
-        #[cfg(unix)]
-        File::open(self.path.parent().ok_or(StorageError::InvalidState)?)?.sync_all()?;
+        crate::journal::sync_directory(self.path.parent().ok_or(StorageError::InvalidState)?)?;
         self.operation.completed()?;
         Ok(StoredRecording {
             name: self.name,
@@ -121,8 +122,7 @@ impl RecordingCopy {
         drop(self.source);
         drop(self.file);
         std::fs::remove_file(&self.path)?;
-        #[cfg(unix)]
-        File::open(self.path.parent().ok_or(StorageError::InvalidState)?)?.sync_all()?;
+        crate::journal::sync_directory(self.path.parent().ok_or(StorageError::InvalidState)?)?;
         self.operation.forget()
     }
 }

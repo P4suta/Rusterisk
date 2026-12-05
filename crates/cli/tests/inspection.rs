@@ -31,7 +31,7 @@ fn fixture(
             r#"{"control":{"turns":3,"late_turns":1,"drops":0},"signaling":{"turns":5,"late_turns":0,"drops":1},"media":{"turns":21,"late_turns":2,"drops":4}}"#
         }
         "/rusterisk/diagnostics/runtime" => {
-            r#"{"control":{"turns":3,"late_turns":1,"drops":0},"signaling":{"turns":5,"late_turns":0,"drops":1},"media":{"turns":21,"late_turns":2,"drops":4},"call_slots":{"active":11,"awaiting_release":3,"limit":64,"capacity_refusals":7}}"#
+            r#"{"control":{"turns":3,"late_turns":1,"drops":0},"signaling":{"turns":5,"late_turns":0,"drops":1},"media":{"turns":21,"late_turns":2,"drops":4},"call_slots":{"active":11,"awaiting_release":3,"limit":64,"capacity_refusals":7},"storage":{"active_recordings":0,"recording_limit":16,"available_recordings":16,"failed_recordings":1,"last_failure":"disk_full"}}"#
         }
         "/rusterisk/diagnostics/channels/leg-a" => {
             r#"{"id":"leg-a","generation":8,"creationtime":"t1","endpoint":"desk","state":"Up","held":true}"#
@@ -231,5 +231,23 @@ async fn runtime_diagnosis_shows_each_processing_loop() -> io::Result<()> {
     );
     let previous = document(&["doctor", "runtime", "--json"], false).await?;
     assert!(previous.get("call_slots").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn storage_diagnosis_distinguishes_unreported_slots_and_reports_recording_failures(
+) -> io::Result<()> {
+    let command = ["doctor", "storage", "--json"];
+    assert!(document(&command, false).await?.is_null());
+    let observed = document(&command, true).await?;
+    assert_eq!(observed["active_recordings"], 0);
+    assert_eq!(
+        observed["available_recordings"],
+        observed["recording_limit"]
+    );
+    assert_eq!(observed["last_failure"], "disk_full");
+    let display = inspect(&["doctor", "storage"], true).await?;
+    assert!(display.status.success());
+    assert!(String::from_utf8_lossy(&display.stdout).contains("disk_full"));
     Ok(())
 }

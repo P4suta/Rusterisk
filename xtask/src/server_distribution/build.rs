@@ -200,6 +200,12 @@ impl ServerBuildPlan {
                 "--config".to_owned(),
                 "profile.release.package.rusterisk-server.codegen-units=1".to_owned(),
             ]);
+            if self.target == ServerTarget::LinuxArm64 {
+                arguments.extend([
+                    "--config".to_owned(),
+                    r#"profile.release.lto="fat""#.to_owned(),
+                ]);
+            }
         }
         Step {
             arguments,

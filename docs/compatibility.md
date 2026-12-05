@@ -10,18 +10,23 @@ Each entry names the signaling transport, media transport, codec, and tested con
 
 ## Upgrade clients and stored data
 
-Earlier runtime diagnostics reported only the control, signaling, and media counters.
-The `RuntimeActivity` model now requires `call_slots` in responses and Rust struct literals.
-Use a Rust client and server from the same release for runtime diagnostics and supply the measured counts when constructing the model.
+Use `Client::observe_runtime` to read runtime diagnostics across server releases.
+Its optional call slots and storage fields distinguish an unreported measurement from a measured zero.
+`Client::diagnose_runtime` retains its `RuntimeActivity` return type and requires the server to report call slots.
+Update exhaustive Rust matches for the new `ManagementOperation` variants `CallHistory`, `ArchiveRecording`, and `ReleaseRecording`, and the new CLI error `Error::Archive`.
 
-A stopped control service previously returned HTTP 503 with the message `Resource capacity exceeded`.
+Older servers returned HTTP 503 on shutdown with the message `Resource capacity exceeded`.
 The server now returns `Service stopped` for shutdown and `Resource capacity exceeded` for saturation.
 Discovery lists the capacity message for HTTP 503.
 Handle both messages, wait for capacity after saturation, and reconnect after the service restarts.
 
-Opening a schema version 2 database upgrades it to version 3 for the recording journal.
-An older server that supports version 2 rejects the upgraded database with `UnknownSchema`.
-To roll back, restore the configuration and data directories from the backup taken while the older server was stopped.
+Stop the server and all standalone recording writers before backing up the configuration and data directories.
+Starting the upgraded server or calling `Store::open` upgrades database versions 1 through 4 to version 5.
+The upgrade imports outstanding recording stages and preserves completed `.wav` files.
+A standalone recorder returns `RecoveryRequired` when an existing database needs an upgrade, or `Exists` when a create request conflicts with a published recording.
+Use only upgraded writers on the migrated directory.
+A server supporting version 3 or earlier returns `UnknownSchema` for a version 5 database.
+To roll back, use the previous server and writers with a fresh copy of both backed-up directories.
 
 ## Control interface
 
@@ -162,6 +167,10 @@ Waiting connections and queue admission have explicit limits.
 An owned storage worker writes call history and recording files.
 Restart recovery marks previous active calls interrupted and repairs incomplete recording files.
 Recording replacement, append, and copying preserve existing completed files until publication.
+Before catalog reconciliation reaches a recording, the first archive read assigns its generation.
+Releasing the server copy requires write access and the matching generation.
+Archive generations cover publications made through the current storage adapter.
+Direct filesystem writes and legacy recorders can replace audio without updating its generation.
 A process test verifies recovered audio and interrupted call history after forcibly stopping and restarting the server.
 
 ## Verification status

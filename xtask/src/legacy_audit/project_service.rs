@@ -210,7 +210,7 @@ pub(super) fn verify(
         .get(RESOLVER)
         .ok_or(AuditError::Boundary)?;
     if manifest.overrides.len() != 1
-        || resolver.minimatch != "11.0.9"
+        || resolver.minimatch != "11.0.10"
         || resolver.tinyglobby != role.override_path()
         || lock
             .packages

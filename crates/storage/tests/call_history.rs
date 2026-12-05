@@ -49,6 +49,45 @@ fn history_preserves_channel_identity_across_sessions_and_commits_each_batch_ato
 }
 
 #[test]
+fn pages_order_instants_break_ties_by_id_and_freeze_the_registration_sequence(
+) -> Result<(), StorageError> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    for (id, time) in [
+        ("z", "2026-11-01T01:00:00+01:00"),
+        ("legacy", "unreadable"),
+        ("a", "2026-11-01T00:00:00Z"),
+        ("recent", "2026-11-01T00:00:00.000000001Z"),
+    ] {
+        store.start_call(id, time)?;
+    }
+    let first = store.history_page(2, None)?;
+    assert_eq!(
+        first
+            .records
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["recent", "a"]
+    );
+    store.start_call("backdated", "2000-01-01T00:00:00Z")?;
+    let second = store.history_page(2, first.next_cursor.as_deref())?;
+    assert_eq!(
+        second
+            .records
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        ["z", "legacy"]
+    );
+    assert_eq!(second.records[1].started_at, "unreadable");
+    assert!(second.next_cursor.is_none());
+    assert!(store.history_page(257, None).is_err());
+    assert!(store.history_page(1, Some("invalid")).is_err());
+    Ok(())
+}
+
+#[test]
 fn invalid_history_is_rejected_before_committing_any_changes() -> Result<(), StorageError> {
     let directory = tempfile::tempdir()?;
     let mut store = Store::open(directory.path())?;

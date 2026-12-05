@@ -3,10 +3,15 @@ use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 const MAX_RECORDING_BYTES: u64 = 1024 * 1024 * 1024 + 44;
+const MAX_LISTING_BYTES: usize = 2 * 1024 * 1024;
 
 impl Client {
     pub async fn stored_recordings(&self) -> Result<Vec<crate::StoredRecording>, Error> {
-        self.request("recordings.listStored", &[], &[]).await
+        let response = self
+            .prepare_request("recordings.listStored", &[], &[])?
+            .send()
+            .await?;
+        Self::decode_bounded(response, MAX_LISTING_BYTES).await
     }
 
     pub async fn stored_recording(

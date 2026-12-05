@@ -18,12 +18,18 @@ fn linux_builds_bound_resources_and_separate_fetch_from_offline_compilation() ->
         )?;
         for phase in ServerBuildPhase::ALL {
             let step = plan.step(phase);
+            let memory_gib = match (target, phase) {
+                (ServerTarget::LinuxArm64, ServerBuildPhase::Build) => 4,
+                _ => 2,
+            };
+            for option in ["--memory", "--memory-swap"] {
+                let limit = format!("{option}={memory_gib}g");
+                assert!(step.arguments.contains(&limit), "{limit}");
+            }
             for required in [
                 "run",
                 "--rm",
                 "--cpus=2",
-                "--memory=2g",
-                "--memory-swap=2g",
                 "--pids-limit=256",
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",

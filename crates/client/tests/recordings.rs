@@ -73,6 +73,45 @@ async fn stored_recording_methods_use_the_public_contract_and_typed_models() -> 
 }
 
 #[tokio::test]
+async fn listing_accepts_ten_thousand_full_length_names_and_other_json_stays_bounded(
+) -> Result<(), Error> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let listing = || async {
+        axum::Json(
+            (0..10_000)
+                .map(|index| api::StoredRecording {
+                    name: format!("recording-{index:0118}"),
+                    format: "wav".to_owned(),
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let app = axum::Router::new()
+        .route("/ari/recordings/stored", axum::routing::get(listing))
+        .route("/ari/recordings/stored/saved", axum::routing::get(listing));
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let result = async {
+        let client = Client::new(&format!("http://{address}"), "app", "password")?;
+        let saved = rusterisk_client::RecordingName::try_from("saved".to_owned())?;
+        assert!(matches!(
+            client.stored_recording(&saved).await,
+            Err(Error::Capacity)
+        ));
+        let items = client.stored_recordings().await?;
+        assert_eq!(items.len(), 10_000);
+        for (index, item) in items.iter().enumerate() {
+            assert_eq!(item.name.as_str(), format!("recording-{index:0118}"));
+        }
+        Ok(())
+    }
+    .await;
+    server.abort();
+    assert!(server.await.is_err());
+    result
+}
+
+#[tokio::test]
 async fn recording_download_streams_past_json_limits_and_preserves_error_responses(
 ) -> Result<(), Error> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

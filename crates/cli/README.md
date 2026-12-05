@@ -65,6 +65,20 @@ Channel generations distinguish calls that reuse an identifier.
 A gap reports a lost connection or missed records and exits unsuccessfully.
 Start another watch to get a fresh snapshot.
 
+## Read call history and archive a recording
+
+Run `rusterisk-cli history` for the 50 most recent calls.
+Use `--limit` for up to 256 calls and pass the returned cursor to `--cursor` for the next page.
+Every page uses the registrations in place at the time of the first request.
+The server lists unreadable historical timestamps last and preserves their original text.
+
+Run `rusterisk-cli doctor storage` to inspect available recording slots, failed requests, and the most recent failure reason.
+Run `rusterisk-cli recordings archive NAME --output-dir DIR` with write access to move one published recording into `DIR/NAME`.
+The command saves the `.wav` file and publication metadata, reads back the audio to verify its SHA-256 digest, and releases the matching server publication.
+After a connection failure, repeat the command with the same directory.
+If the server has replaced the recording, the saved generation protects the replacement.
+Before archiving, restrict write access to the recording directory to the server and upgraded standalone writers.
+
 ## Diagnose routing and media
 
 Use `doctor extension CONTEXT NUMBER` to follow the matched priorities and find destinations, a Stasis app, and active call legs.

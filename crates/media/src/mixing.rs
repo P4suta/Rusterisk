@@ -84,17 +84,25 @@ impl<K: Ord + Clone> Mixer<K> {
     }
 
     pub fn insert_at_rate(&mut self, key: K, rate: u32) -> Result<(), MediaError> {
-        if self.inputs.contains_key(&key) {
-            return Err(MediaError::InvalidRoute);
-        }
+        let index = match self
+            .mixed
+            .channels
+            .binary_search_by(|(member, _)| member.cmp(&key))
+        {
+            Ok(_) => return Err(MediaError::InvalidRoute),
+            Err(index) => index,
+        };
         if self.inputs.len() >= self.capacity {
             return Err(MediaError::Capacity);
         }
+        let frames = PcmFramer::with_capacity(rate, 3)?;
+        let silence = Frame::new(&[0], rate)?;
+        self.mixed.channels.insert(index, (key.clone(), silence));
         self.inputs.insert(
             key,
             Input {
                 bridge: None,
-                frames: PcmFramer::with_capacity(rate, 3)?,
+                frames,
                 mix_rate: rate,
                 gate: Gate::Open,
                 generated_audio_gate: Gate::Open,
@@ -107,6 +115,7 @@ impl<K: Ord + Clone> Mixer<K> {
         let Some(input) = self.inputs.remove(key) else {
             return false;
         };
+        self.mixed.channels.retain(|(member, _)| member != key);
         if let Some(bridge) = input.bridge {
             self.update_rate(bridge);
         }
@@ -228,6 +237,18 @@ impl<K: Ord + Clone> Mixer<K> {
     where
         K: 'a,
     {
+        self.tick_for_bridge_recordings(playback, music, |_| true)
+    }
+
+    pub fn tick_for_bridge_recordings<'a>(
+        &mut self,
+        playback: impl Iterator<Item = (&'a AudioTarget<K>, &'a Frame)> + Clone,
+        music: impl Iterator<Item = (&'a K, Gate, &'a Frame)> + Clone,
+        record_bridge: impl Fn(u64) -> bool,
+    ) -> Result<&MixedAudio<K>, MediaError>
+    where
+        K: 'a,
+    {
         if playback
             .clone()
             .count()
@@ -304,38 +325,34 @@ impl<K: Ord + Clone> Mixer<K> {
                 AudioTarget::Channel(_) => {}
             }
         }
-        // The stored keys change only when the members change.
-        if !mixed.channels.iter().map(|(key, _)| key).eq(inputs.keys()) {
-            let silence = Frame::new(&[0; MAX_SAMPLES], 48000)?;
-            mixed.channels.clear();
-            mixed
-                .channels
-                .extend(inputs.keys().map(|key| (key.clone(), silence)));
-        }
+        let mut samples = [0i32; MAX_SAMPLES];
         for (((key, input), heard), (_, output)) in
             inputs.iter().zip(heard.iter()).zip(&mut mixed.channels)
         {
-            let mut sum = [0i32; MAX_SAMPLES];
-            if let Some((_, generated_gate, frame)) =
-                music.clone().find(|(target, _, _)| *target == key)
-            {
+            let sum = &mut samples[..input.mix_rate as usize / 50];
+            let hold = music.clone().find(|(target, _, _)| *target == key);
+            let bridge = input
+                .bridge
+                .filter(|_| hold.is_none() && input.gate.sends())
+                .and_then(|id| sums.iter().find(|total| total.id == id));
+            if let Some(total) = bridge {
+                sum.copy_from_slice(&total.samples[..sum.len()]);
+            } else {
+                sum.fill(0);
+            }
+            if let Some((_, generated_gate, frame)) = hold {
                 if generated_gate.sends() {
-                    add(&mut sum, &frame.resample(input.mix_rate)?);
+                    add(sum, &frame.resample(input.mix_rate)?);
                 }
             } else {
                 // A member hears its bridge without its own voice.
-                if let Some(bridge) = input.bridge.filter(|_| input.gate.sends()) {
-                    if let Some(total) = sums.iter().find(|total| total.id == bridge) {
-                        sum = total.samples;
+                if let (Some(_), Some(own)) = (bridge, heard) {
+                    for (sum, sample) in sum.iter_mut().zip(own.samples()) {
+                        *sum -= i32::from(*sample);
                     }
-                    if let Some(own) = heard {
-                        for (sum, sample) in sum.iter_mut().zip(own.samples()) {
-                            *sum -= i32::from(*sample);
-                        }
-                        #[cfg(test)]
-                        {
-                            passes += 1;
-                        }
+                    #[cfg(test)]
+                    {
+                        passes += 1;
                     }
                 }
                 for (target, frame) in playback.clone() {
@@ -348,14 +365,14 @@ impl<K: Ord + Clone> Mixer<K> {
                         }
                     };
                     if permitted {
-                        add(&mut sum, &frame.resample(input.mix_rate)?);
+                        add(sum, &frame.resample(input.mix_rate)?);
                     }
                 }
             }
-            *output = clamped(&sum, input.mix_rate)?;
+            write_clamped(output, sum, input.mix_rate);
         }
         order.clear();
-        order.extend(0..sums.len());
+        order.extend((0..sums.len()).filter(|&index| record_bridge(sums[index].id)));
         order.sort_unstable_by_key(|index| sums[*index].id);
         mixed.bridges.clear();
         for index in order.iter() {
@@ -365,9 +382,13 @@ impl<K: Ord + Clone> Mixer<K> {
                     add(&mut bridge.samples, &frame.resample(bridge.rate)?);
                 }
             }
-            mixed
-                .bridges
-                .push((bridge.id, clamped(&bridge.samples, bridge.rate)?));
+            let mut frame = Frame::new(&[0], bridge.rate)?;
+            write_clamped(
+                &mut frame,
+                &bridge.samples[..bridge.rate as usize / 50],
+                bridge.rate,
+            );
+            mixed.bridges.push((bridge.id, frame));
         }
         #[cfg(test)]
         {
@@ -377,19 +398,21 @@ impl<K: Ord + Clone> Mixer<K> {
     }
 }
 
-fn add(sum: &mut [i32; MAX_SAMPLES], frame: &Frame) {
+fn add(sum: &mut [i32], frame: &Frame) {
     for (sum, sample) in sum.iter_mut().zip(frame.samples()) {
         *sum += i32::from(*sample);
     }
 }
 
-fn clamped(sum: &[i32; MAX_SAMPLES], rate: u32) -> Result<Frame, MediaError> {
-    let len = rate as usize / 50;
-    let mut samples = [0; MAX_SAMPLES];
-    for (target, source) in samples[..len].iter_mut().zip(sum) {
+fn write_clamped(frame: &mut Frame, sum: &[i32], rate: u32) {
+    if frame.len > sum.len() {
+        frame.samples[sum.len()..frame.len].fill(0);
+    }
+    frame.len = sum.len();
+    frame.rate = rate;
+    for (target, source) in frame.samples[..frame.len].iter_mut().zip(sum) {
         *target = (*source).clamp(i16::MIN.into(), i16::MAX.into()) as i16;
     }
-    Frame::new(&samples[..len], rate)
 }
 
 // The running sum of one bridge, which starts at silence.
@@ -409,6 +432,39 @@ fn bridge_sum(sums: &mut Vec<BridgeSum>, id: u64, rate: u32) -> &mut BridgeSum {
 #[cfg(test)]
 mod tests {
     use super::{Frame, MediaError, Mixer};
+
+    #[test]
+    fn joining_or_leaving_keeps_the_other_channel_outputs() -> Result<(), MediaError> {
+        use std::cell::Cell;
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct Key<'a>(u8, &'a Cell<usize>);
+
+        impl Clone for Key<'_> {
+            fn clone(&self) -> Self {
+                self.1.set(self.1.get() + 1);
+                Self(self.0, self.1)
+            }
+        }
+
+        let clones = Cell::new(0);
+        let mut mixer = Mixer::new(4);
+        for id in [1, 3, 4] {
+            mixer.insert_at_rate(Key(id, &clones), 8000)?;
+        }
+        mixer.tick_with_recordings()?;
+        clones.set(0);
+        mixer.insert_at_rate(Key(2, &clones), 8000)?;
+        let channels = &mixer.tick_with_recordings()?.channels;
+        assert!(channels.iter().map(|(key, _)| key.0).eq([1, 2, 3, 4]));
+        assert_eq!(clones.get(), 1);
+        clones.set(0);
+        assert!(mixer.remove(&Key(3, &clones)));
+        let channels = &mixer.tick_with_recordings()?.channels;
+        assert!(channels.iter().map(|(key, _)| key.0).eq([1, 2, 4]));
+        assert_eq!(clones.get(), 0);
+        Ok(())
+    }
 
     #[test]
     fn a_steady_set_of_members_reuses_the_stored_result() -> Result<(), MediaError> {

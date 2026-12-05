@@ -60,14 +60,22 @@ Get-Content -Raw .\ari-password.txt | .\bin\rusterisk-cli.exe doctor extension i
 
 ## Upgrade or restore a backup
 
-Stop the server and back up the entire `config` directory and the entire directory selected by `--data-dir`.
+Stop the server and all standalone recording writers that share the data directory.
+Back up the entire `config` directory and the entire directory selected by `--data-dir`.
 Keep the SQLite database, recording files, and pending recording stages together.
 Unpack the new package into a fresh directory.
 Copy the backed-up configuration and data into the directory.
+Grant write access to the new data directory only to accounts running upgraded software.
+If legacy writers must stay in service, run them under separate accounts and give them separate data directories.
 Validate the copied configuration with `--check-config`.
 Start the new server with the copied data.
-Startup reconciles interrupted calls and recordings before serving requests.
-To restore a backup, stop the server and start the matching package with a fresh copy of both backed-up directories.
+Startup recovers active calls and unfinished recording operations before serving requests.
+The first upgrade imports legacy recording stages.
+Upgrade every standalone writer before letting it open the migrated directory.
+Older writers can leave unfinished recordings outside the recovery journal.
+They can also replace published audio without changing its archive generation.
+After startup, the server compares published recordings with the catalog in small batches.
+To restore a backup, stop the server and all writers, then start the matching server and writers with a fresh copy of both backed-up directories.
 
 ## Verify a candidate
 
@@ -102,7 +110,8 @@ mise x -- cargo run --locked --target-dir target/xtask --package xtask -- distri
 ```
 
 To exercise a native archive with two phones, set `RUSTERISK_PACKAGED_ROOT` to its extracted directory.
-To exercise a database upgrade, point `RUSTERISK_BASELINE_SERVER` at a server with schema version 2 and `RUSTERISK_CANDIDATE_SERVER` at the extracted candidate executable.
+To check an upgrade and restore a stopped backup, set `RUSTERISK_BASELINE_SERVER` to the previous release executable and `RUSTERISK_CANDIDATE_SERVER` to the extracted candidate executable.
+The upgrade test accepts a baseline with schema version 2 or 3.
 The checks create temporary settings and data directories and use loopback ports.
 
 ```sh

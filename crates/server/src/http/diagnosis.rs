@@ -71,7 +71,28 @@ async fn read(
             .map(|value| value.to_str().map(str::to_owned))
             .transpose()
             .map_err(|_| ControlError::Forbidden)?;
-        controller.diagnose(auth, origin, target?).await
+        let target = target?;
+        if matches!(target, DiagnosisTarget::Runtime) {
+            let mut report = controller
+                .diagnose(auth.clone(), origin.clone(), target)
+                .await?;
+            match controller
+                .stored_recording(auth, origin, crate::StoredRecordingOperation::Storage)
+                .await
+            {
+                Ok(crate::StoredRecordingResponse::Json(outcome)) => {
+                    report["storage"] = outcome
+                        .body
+                        .ok_or(ControlError::Encoding("Missing storage observation".into()))?
+                }
+                Err(ControlError::Unsupported) => {}
+                Err(error) => return Err(error),
+                Ok(_) => return Err(ControlError::Encoding("Invalid storage observation".into())),
+            }
+            Ok(report)
+        } else {
+            controller.diagnose(auth, origin, target).await
+        }
     }
     .await;
     match result {

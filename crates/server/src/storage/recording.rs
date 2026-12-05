@@ -1,5 +1,8 @@
 use super::{receive, respond, Command, StoragePort, WorkerError};
-use rusterisk_api::{ChannelId, RecordingIfExists};
+use rusterisk_api::{
+    diagnosis::{RecordingFailure, StorageObservation},
+    ChannelId, RecordingIfExists,
+};
 use rusterisk_media::Frame;
 use rusterisk_storage::{RecordingPreparation, StorageError, Store};
 use std::collections::BTreeMap;
@@ -32,6 +35,7 @@ pub(super) enum RecordingMessage {
     },
     Cancel {
         key: RecordingKey,
+        overflow: bool,
         reply: Option<Reply>,
         lifetime: oneshot::Sender<()>,
     },
@@ -62,6 +66,7 @@ impl From<SinkFailure> for WorkerError {
 }
 
 struct Lease {
+    overflow: bool,
     key: Option<RecordingKey>,
     terminal: Option<(mpsc::OwnedPermit<RecordingMessage>, oneshot::Sender<()>)>,
     port: StoragePort,
@@ -86,6 +91,7 @@ impl Drop for Lease {
             if let Some(key) = self.key {
                 slot.send(RecordingMessage::Cancel {
                     key,
+                    overflow: self.overflow,
                     reply: None,
                     lifetime,
                 });
@@ -168,6 +174,7 @@ impl RecordingSink {
                     .map_err(SinkFailure::from_send)
             });
         if let Err(failure) = result {
+            self.lease.overflow = matches!(failure, SinkFailure::Capacity);
             self.failure = Some(failure);
             return Err(failure.into());
         }
@@ -199,8 +206,10 @@ impl RecordingSink {
 
     pub async fn cancel(mut self) -> Result<(), WorkerError> {
         let (reply, response) = oneshot::channel();
+        let overflow = self.lease.overflow;
         self.lease
             .submit(|key, lifetime| RecordingMessage::Cancel {
+                overflow,
                 key,
                 reply: Some(reply),
                 lifetime,
@@ -229,6 +238,7 @@ impl StoragePort {
         let (credit, input) = mpsc::channel(AUDIO_SLOTS);
         let (lifetime, lifetime_receiver) = oneshot::channel();
         let mut lease = Lease {
+            overflow: false,
             key: None,
             terminal: Some((slot, lifetime)),
             port: self.clone(),
@@ -263,6 +273,7 @@ struct Entry {
 }
 
 pub(super) struct RecordingSet {
+    failures: StorageObservation,
     generation: u64,
     entries: BTreeMap<RecordingKey, Entry>,
     messages: mpsc::Receiver<RecordingMessage>,
@@ -272,9 +283,24 @@ impl RecordingSet {
     pub fn new(messages: mpsc::Receiver<RecordingMessage>) -> Self {
         Self {
             generation: 0,
+            failures: StorageObservation::default(),
             entries: BTreeMap::new(),
             messages,
         }
+    }
+
+    pub(super) fn observation(&self) -> StorageObservation {
+        let active = self.entries.len() as u64;
+        StorageObservation {
+            active_recordings: active,
+            recording_limit: MAX_RECORDINGS as u64,
+            available_recordings: MAX_RECORDINGS as u64 - active,
+            ..self.failures
+        }
+    }
+
+    pub(super) fn failed(&mut self, error: &StorageError) {
+        report_failure(&mut self.failures, error.recording_failure());
     }
 
     pub fn begin(
@@ -358,6 +384,7 @@ impl RecordingSet {
             }
             if !entry.recorder.is_ready() {
                 if let Err(error) = entry.recorder.advance() {
+                    report_failure(&mut self.failures, error.recording_failure());
                     if let Some(reply) = entry.admission.take() {
                         respond(reply, Err(error));
                     } else {
@@ -391,6 +418,7 @@ impl RecordingSet {
                         if entry.failure.is_none() {
                             if let Err(error) = entry.recorder.write(frame) {
                                 tracing::warn!(recording = %entry.name, generation = key.0, %error, "recording write failed");
+                                report_failure(&mut self.failures, error.recording_failure());
                                 entry.failure = Some(error);
                                 entry.input.close();
                             }
@@ -409,9 +437,18 @@ impl RecordingSet {
                 }
                 RecordingMessage::Cancel {
                     key,
+                    overflow,
                     reply,
                     lifetime,
                 } => {
+                    if overflow
+                        && self
+                            .entries
+                            .get(&key)
+                            .is_some_and(|entry| entry.failure.is_none())
+                    {
+                        report_failure(&mut self.failures, RecordingFailure::Capacity);
+                    }
                     let result = self.cancel(&key);
                     match reply {
                         Some(reply) => respond(reply, result),
@@ -432,7 +469,10 @@ impl RecordingSet {
         if let Some(error) = entry.failure {
             return Err(error);
         }
-        entry.recorder.finish_with_tail_trim(trim_milliseconds)?;
+        entry
+            .recorder
+            .finish_with_tail_trim(trim_milliseconds)
+            .inspect_err(|error| self.failed(error))?;
         Ok(())
     }
 
@@ -443,6 +483,11 @@ impl RecordingSet {
             .recorder
             .cancel()
     }
+}
+
+fn report_failure(observation: &mut StorageObservation, failure: RecordingFailure) {
+    observation.failed_recordings = observation.failed_recordings.saturating_add(1);
+    observation.last_failure = Some(failure);
 }
 
 #[cfg(test)]
@@ -458,6 +503,54 @@ mod tests {
 
     fn name() -> Result<ChannelId, WorkerError> {
         ChannelId::try_from("bounded".to_owned()).map_err(|_| WorkerError::Invalid)
+    }
+
+    #[test]
+    fn overflow_cancellation_keeps_the_first_failure_for_each_recording() -> Result<(), WorkerError>
+    {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let (messages, inbox) = mpsc::channel(MESSAGE_CAPACITY);
+        let mut recordings = RecordingSet::new(inbox);
+        for disk_full in [true, false] {
+            let (_frames, input) = mpsc::channel(3);
+            let (lifetime, receiver) = oneshot::channel();
+            let key = recordings.begin(
+                &store,
+                name()?,
+                8000,
+                rusterisk_api::RecordingIfExists::Fail,
+                input,
+                receiver,
+            )?;
+            if disk_full {
+                let error = StorageError::Io(std::io::ErrorKind::StorageFull.into());
+                recordings.failed(&error);
+                recordings
+                    .entries
+                    .get_mut(&key)
+                    .ok_or(WorkerError::Invalid)?
+                    .failure = Some(error);
+            }
+            messages
+                .try_send(RecordingMessage::Cancel {
+                    key,
+                    overflow: true,
+                    reply: None,
+                    lifetime,
+                })
+                .map_err(|_| WorkerError::Capacity)?;
+            recordings.pump();
+            let observed = recordings.observation();
+            let (count, reason) = if disk_full {
+                (1, super::RecordingFailure::DiskFull)
+            } else {
+                (2, super::RecordingFailure::Capacity)
+            };
+            assert_eq!(observed.failed_recordings, count);
+            assert_eq!(observed.last_failure, Some(reason));
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -660,6 +753,7 @@ mod tests {
             credit,
             failure: None,
             lease: Lease {
+                overflow: false,
                 key: Some(key),
                 terminal: Some((slot, lifetime)),
                 port,
