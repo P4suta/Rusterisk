@@ -244,19 +244,29 @@ impl Client {
         Self::decode_response(response).await
     }
 
-    async fn decode_response<T: DeserializeOwned>(
+    async fn decode_response<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, Error> {
+        Self::decode_bounded(response, MAX_RESPONSE).await
+    }
+
+    async fn decode_bounded<T: DeserializeOwned>(
         mut response: reqwest::Response,
+        limit: usize,
     ) -> Result<T, Error> {
         let status = response.status();
+        let limit = if status.is_success() {
+            limit
+        } else {
+            MAX_RESPONSE
+        };
         if response
             .content_length()
-            .is_some_and(|size| size > MAX_RESPONSE as u64)
+            .is_some_and(|size| size > limit as u64)
         {
             return Err(Error::Capacity);
         }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            if body.len() + chunk.len() > MAX_RESPONSE {
+            if chunk.len() > limit - body.len() {
                 return Err(Error::Capacity);
             }
             body.extend_from_slice(&chunk);

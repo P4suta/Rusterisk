@@ -34,6 +34,7 @@ pub async fn check_server(
 Pass credentials at runtime and keep credentials out of logs.
 Use `Client::call_history(None, None)` to read the first 50 calls by descending start time.
 Pass the returned `next_cursor` to read the next page from the same set of calls.
+`Client::stored_recordings` accepts a JSON listing up to 2 MiB, including 10,000 recordings with 128-byte names.
 `Client::observe_runtime` returns optional call slots and storage measurements so callers can distinguish older servers from a measured zero.
 `Client::diagnose_runtime` continues to return `RuntimeActivity`.
 Subscribe to the app before creating an owned call.
