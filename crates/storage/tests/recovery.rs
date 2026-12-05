@@ -2,6 +2,41 @@ use rusterisk_media::Frame;
 use rusterisk_storage::{CallOutcome, Recorder, Store};
 
 #[test]
+fn an_active_standalone_writer_excludes_replay_until_its_audio_is_published(
+) -> Result<(), rusterisk_storage::StorageError> {
+    let directory = tempfile::tempdir()?;
+    let mut recorder = Recorder::create(directory.path(), "independent", 8000)?;
+    recorder.write(Frame::new(&[1440; 160], 8000)?)?;
+    assert!(matches!(
+        Store::open(directory.path()),
+        Err(rusterisk_storage::StorageError::InUse)
+    ));
+    recorder.finish()?;
+    let store = Store::open(directory.path())?;
+    assert_eq!(store.recording("independent")?.name, "independent");
+    Ok(())
+}
+
+#[test]
+fn invalid_standalone_requests_leave_a_released_database_untouched(
+) -> Result<(), rusterisk_storage::StorageError> {
+    let directory = tempfile::tempdir()?;
+    let db = rusqlite::Connection::open(directory.path().join("calls.sqlite3"))?;
+    db.execute_batch(include_str!(
+        "../src/migrations/create-call-and-recording-tables.sql"
+    ))?;
+    db.pragma_update(None, "user_version", 1)?;
+    for (name, rate) in [("../invalid", 8000), ("valid", 1)] {
+        assert!(Recorder::create(directory.path(), name, rate).is_err());
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn another_store_cannot_reclassify_calls_while_the_first_store_is_running(
 ) -> Result<(), rusterisk_storage::StorageError> {
     let directory = tempfile::tempdir()?;

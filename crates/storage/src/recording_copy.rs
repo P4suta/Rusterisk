@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub struct RecordingCopy {
+    _lease: File,
     operation: Operation,
     source: Option<StoredRecordingReader>,
     file: File,
@@ -20,6 +21,7 @@ impl RecordingCopy {
     ) -> Result<Self, StorageError> {
         let source = store.open_recording(source_name)?;
         let directory = &store.recordings;
+        let lease = crate::recording_lease(directory.parent().ok_or(StorageError::InvalidState)?)?;
         validate_name(name)?;
         for extension in ["wav", "partial", "replacement", "append", "copying"] {
             match std::fs::symlink_metadata(directory.join(format!("{name}.{extension}"))) {
@@ -55,6 +57,7 @@ impl RecordingCopy {
             }
         };
         Ok(Self {
+            _lease: lease,
             operation,
             source: Some(source),
             file,

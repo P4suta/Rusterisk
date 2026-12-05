@@ -2,6 +2,36 @@ use rusqlite::Connection;
 use rusterisk_storage::{StorageError, Store};
 
 #[test]
+fn conflicting_case_aliases_in_a_released_journal_roll_back_the_upgrade() -> Result<(), StorageError>
+{
+    let root = tempfile::tempdir()?;
+    let recordings = root.path().join("recordings");
+    std::fs::create_dir(&recordings)?;
+    std::fs::write(recordings.join("probe"), [])?;
+    if !recordings.join("PROBE").try_exists()? {
+        return Ok(());
+    }
+    let db = Connection::open(root.path().join("calls.sqlite3"))?;
+    db.execute_batch(include_str!(
+        "../src/migrations/index-call-history-and-recording-publications.sql"
+    ))?;
+    db.execute_batch("PRAGMA user_version=4; INSERT INTO recording_operations(name,operation,phase) VALUES ('CLIP','create','writing'),('clip','overwrite','writing');")?;
+    assert!(Store::open(root.path()).is_err());
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
+        4
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM recording_operations", [], |row| row
+            .get::<_, u32>(
+            0
+        ))?,
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn an_unknown_schema_leaves_journal_mode_and_recordings_untouched() -> Result<(), StorageError> {
     let directory = tempfile::tempdir()?;
     let db = Connection::open(directory.path().join("calls.sqlite3"))?;
@@ -54,7 +84,7 @@ fn every_released_format_converges_on_the_fresh_schema_and_preserves_existing_ca
         assert_eq!(expected.get_or_insert_with(|| schema.clone()), &schema);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-            4
+            5
         );
         if version != 0 {
             let records = store.history_page(1, None)?.records;

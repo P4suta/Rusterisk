@@ -134,20 +134,35 @@ pub struct Store {
     _lock: File,
 }
 
+fn lock_file(path: &Path, shared: bool) -> Result<File, StorageError> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let result = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    result.map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => StorageError::InUse,
+        std::fs::TryLockError::Error(error) => StorageError::Io(error),
+    })?;
+    Ok(file)
+}
+
+fn recording_lease(root: &Path) -> Result<File, StorageError> {
+    lock_file(&root.join(".rusterisk-recording-recovery.lock"), true)
+}
+
 impl Store {
     pub fn open(root: &Path) -> Result<Self, StorageError> {
         std::fs::create_dir_all(root)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(root.join(".rusterisk.lock"))?;
-        lock.try_lock().map_err(|error| match error {
-            std::fs::TryLockError::WouldBlock => StorageError::InUse,
-            std::fs::TryLockError::Error(error) => StorageError::Io(error),
-        })?;
-        let (mut connection, new_database) = schema::open(&root.join("calls.sqlite3"))?;
+        let lock = lock_file(&root.join(".rusterisk.lock"), false)?;
+        let _recovery = lock_file(&root.join(".rusterisk-recording-recovery.lock"), false)?;
+        let (mut connection, version) = schema::connect(&root.join("calls.sqlite3"))?;
         let recordings = root.join("recordings");
         let new_directory = match std::fs::create_dir(&recordings) {
             Ok(()) => {
@@ -160,7 +175,8 @@ impl Store {
         if !std::fs::symlink_metadata(&recordings)?.is_dir() {
             return Err(StorageError::InvalidName);
         }
-        let existing_data = !(new_database && new_directory);
+        schema::migrate(&mut connection, version, &recordings)?;
+        let existing_data = !(version == 0 && new_directory);
         if existing_data {
             connection.execute("UPDATE calls SET outcome='interrupted', ended_at=COALESCE(ended_at, strftime('%Y-%m-%dT%H:%M:%fZ','now')) WHERE outcome='active'", [])?;
             journal::import_stages(&mut connection, &recordings)?;
@@ -356,6 +372,7 @@ fn read_header(file: &mut File) -> Result<(u32, u32), StorageError> {
 }
 
 pub struct Recorder {
+    _lease: File,
     operation: journal::Operation,
     file: File,
     path: PathBuf,
@@ -391,15 +408,13 @@ impl Recorder {
 
     fn stage(
         connection: &rusqlite::Connection,
+        lease: File,
         root: &Path,
         name: &str,
         rate: u32,
         policy: RecordingIfExists,
+        sync_stage: impl FnOnce(&Path) -> Result<(), StorageError>,
     ) -> Result<(Self, Option<WaveReader>), StorageError> {
-        validate_name(name)?;
-        if !matches!(rate, 8000 | 12000 | 16000 | 24000 | 32000 | 44100 | 48000) {
-            return Err(StorageError::InvalidWave);
-        }
         let publication = match policy {
             RecordingIfExists::Fail => Publication::Create,
             RecordingIfExists::Overwrite | RecordingIfExists::Append => Publication::Replace,
@@ -465,17 +480,19 @@ impl Recorder {
         if let Err(error) = file
             .write_all(&header(rate, prefix_bytes))
             .and_then(|()| file.sync_all())
+            .map_err(StorageError::Io)
+            .and_then(|()| sync_stage(&directory))
         {
             operation.cancelling()?;
             drop(file);
             std::fs::remove_file(&path)?;
             journal::sync_directory(&directory)?;
             operation.forget()?;
-            return Err(error.into());
+            return Err(error);
         }
-        journal::sync_directory(&directory)?;
         Ok((
             Self {
+                _lease: lease,
                 operation,
                 file,
                 path,

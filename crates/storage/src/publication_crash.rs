@@ -7,6 +7,38 @@ use std::process::Command;
 const ROOT: &str = "RUSTERISK_TEST_PUBLICATION_ROOT";
 const PHASE: &str = "RUSTERISK_TEST_PUBLICATION_PHASE";
 
+#[test]
+fn a_failed_stage_directory_sync_preserves_the_previous_publication() -> Result<(), StorageError> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let store = Store::open(root)?;
+    let mut original = store.prepare_recording("clip", 8000, RecordingIfExists::Fail)?;
+    original.write(Frame::new(&[4321; 160], 8000)?)?;
+    let path = original.finish()?;
+    let expected = std::fs::read(&path)?;
+    let generation = store.open_archive("clip")?.1;
+    let failed = Recorder::stage(
+        &store.connection,
+        crate::recording_lease(root)?,
+        root,
+        "clip",
+        8000,
+        RecordingIfExists::Overwrite,
+        |_| Err(StorageError::Io(std::io::ErrorKind::StorageFull.into())),
+    );
+    assert!(
+        matches!(failed, Err(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::StorageFull)
+    );
+    drop(store);
+    let restarted = Store::open(root)?;
+    assert_eq!(std::fs::read(path)?, expected);
+    assert_eq!(restarted.open_archive("clip")?.1, generation);
+    restarted
+        .prepare_recording("clip", 8000, RecordingIfExists::Overwrite)?
+        .cancel()?;
+    Ok(())
+}
+
 fn pause_at_phase() -> Result<(), StorageError> {
     let address = std::env::var("RUSTERISK_TEST_PUBLICATION_CALLBACK")
         .map_err(|_| StorageError::InvalidState)?;

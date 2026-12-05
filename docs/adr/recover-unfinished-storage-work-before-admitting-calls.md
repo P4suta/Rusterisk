@@ -17,6 +17,8 @@ Import existing stages once, then recover indexed active calls and journal entri
 Reconcile files in bounded turns after admission.
 Sort Asterisk REST Interface recording listings on disk and stream the JSON array.
 Require a matching publication generation to release archived audio using [If-Match](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1).
+Match SQLite recording names to the recording directory's case sensitivity so each file has one generation.
+Exclude startup recovery while a recorder or copy still owns a journal entry.
 
 ## Alternatives
 
