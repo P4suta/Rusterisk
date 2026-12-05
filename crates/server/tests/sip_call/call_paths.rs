@@ -137,7 +137,7 @@ impl Phones {
                 super::loopback_extensions::call_during(
                     target,
                     &self.gateway,
-                    gateway,
+                    (&gateway.username, gateway.password.expose()),
                     "5550101",
                     answering,
                     &account.username,

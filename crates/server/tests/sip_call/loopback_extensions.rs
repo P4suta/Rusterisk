@@ -111,7 +111,7 @@ pub(super) async fn call(
     call_during(
         target,
         caller,
-        account,
+        (&account.username, account.password.expose()),
         number,
         callee,
         expected_user,
@@ -123,7 +123,7 @@ pub(super) async fn call(
 pub(super) async fn call_during(
     target: SocketAddr,
     caller: &Peer,
-    account: &Auth,
+    (username, password): (&str, &str),
     number: &str,
     callee: &Peer,
     expected_user: &str,
@@ -139,8 +139,8 @@ pub(super) async fn call_during(
             call_id: &uuid::Uuid::new_v4().to_string(),
             from_tag: "calling-phone",
         },
-        &account.username,
-        account.password.expose(),
+        username,
+        password,
     )
     .await
     .map_err(|error| failure(format!("INVITE {number} authentication: {error}")))?;

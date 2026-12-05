@@ -62,7 +62,7 @@ impl Phones {
         call_during(
             target,
             &self.gateway,
-            gateway,
+            (&gateway.username, gateway.password.expose()),
             "5550101",
             &self.alice,
             "alice",
