@@ -50,6 +50,7 @@ impl Store {
         Ok(CatalogReconciliation {
             directory: Some(std::fs::read_dir(&self.recordings)?),
             after: String::new(),
+            failure: None,
         })
     }
 }
@@ -98,6 +99,7 @@ impl RecordingListing {
 pub struct CatalogReconciliation {
     directory: Option<ReadDir>,
     after: String,
+    failure: Option<StorageError>,
 }
 
 fn valid_audio(directory: &std::path::Path, name: &str) -> Result<bool, StorageError> {
@@ -127,10 +129,19 @@ impl CatalogReconciliation {
                     self.directory = None;
                     break;
                 };
-                if let Some(name) = wave_name(entry?)? {
+                let result = (|| {
+                    let name = match wave_name(entry?) {
+                        Ok(Some(name)) => name,
+                        Ok(None) | Err(StorageError::InvalidName) => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
                     if valid_audio(&store.recordings, &name)? {
                         transaction.execute("INSERT OR IGNORE INTO recordings(name,format,outcome) VALUES (?1,'wav','completed')", [name])?;
                     }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    self.failure.get_or_insert(error);
                 }
             }
             transaction.commit()?;
@@ -146,13 +157,22 @@ impl CatalogReconciliation {
             rows
         };
         for name in &names {
-            if !valid_audio(&store.recordings, name)? {
-                store.connection.execute("DELETE FROM recordings WHERE name=?1 AND NOT EXISTS (SELECT 1 FROM recording_operations WHERE name=?1)", [name])?;
+            match valid_audio(&store.recordings, name) {
+                Ok(true) => {}
+                Ok(false) => {
+                    store.connection.execute("DELETE FROM recordings WHERE name=?1 AND NOT EXISTS (SELECT 1 FROM recording_operations WHERE name=?1)", [name])?;
+                }
+                Err(error) => {
+                    self.failure.get_or_insert(error);
+                }
             }
         }
         if let Some(last) = names.last() {
             self.after.clone_from(last);
         }
-        Ok(names.len() < BATCH)
+        if names.len() == BATCH {
+            return Ok(false);
+        }
+        self.failure.take().map_or(Ok(true), Err)
     }
 }

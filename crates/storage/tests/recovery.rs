@@ -135,6 +135,50 @@ fn an_interrupted_catalog_scan_keeps_unchecked_rows_after_restart(
 }
 
 #[test]
+fn reconciliation_keeps_healthy_entries_when_one_publication_cannot_be_registered(
+) -> Result<(), rusterisk_storage::StorageError> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    let wave = store
+        .prepare_recording("seed", 8000, rusterisk_api::RecordingIfExists::Fail)?
+        .finish()?;
+    for name in ["healthy", "retry", "neighbor"] {
+        std::fs::copy(&wave, wave.with_file_name(format!("{name}.wav")))?;
+    }
+    let db = rusqlite::Connection::open(root.path().join("calls.sqlite3"))?;
+    db.execute_batch("CREATE TRIGGER delay_publication BEFORE INSERT ON recordings WHEN NEW.name='retry' BEGIN SELECT RAISE(FAIL, 'temporarily unavailable'); END")?;
+    let mut scan = store.reconcile_catalog()?;
+    loop {
+        match scan.advance(&mut store) {
+            Ok(false) => {}
+            Err(rusterisk_storage::StorageError::Database(_)) => break,
+            other => {
+                return Err(
+                    std::io::Error::other(format!("Unexpected catalog result {other:?}")).into(),
+                )
+            }
+        }
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM recordings WHERE name IN ('healthy','neighbor')",
+            [],
+            |row| row.get::<_, u32>(0)
+        )?,
+        2
+    );
+    db.execute_batch("DROP TRIGGER delay_publication")?;
+    let mut retry = store.reconcile_catalog()?;
+    while !retry.advance(&mut store)? {}
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM recordings", [], |row| row
+            .get::<_, u32>(0))?,
+        4
+    );
+    Ok(())
+}
+
+#[test]
 fn malformed_wave_sizes_and_rates_are_rejected_without_arithmetic_overflow(
 ) -> Result<(), rusterisk_storage::StorageError> {
     let directory = tempfile::tempdir()?;

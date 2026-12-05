@@ -11,6 +11,7 @@ mod playback;
 pub use history::HistoryReceipt;
 pub use music::MusicSelection;
 pub(crate) use music::{MusicCursor, MusicPreparationError, PreparedMusic};
+mod catalog;
 mod copy;
 mod file;
 mod listing;
@@ -369,13 +370,7 @@ fn serve(
     let mut recordings = RecordingSet::new(messages);
     let mut playbacks = PlaybackSet::new(root.clone());
     let mut files = FileSet::new();
-    let mut reconciliation = match store.startup_reconciliation() {
-        Ok(scan) => scan,
-        Err(error) => {
-            tracing::warn!(%error, "recording catalog scan failed");
-            None
-        }
-    };
+    let mut reconciliation = catalog::CatalogWork::start(&store);
     loop {
         if *stop.borrow() {
             commands.close();
@@ -404,11 +399,10 @@ fn serve(
             files.close();
             break;
         }
-        if reconciliation.is_none()
-            && !recordings.is_preparing()
+        if !recordings.is_preparing()
             && !playbacks.is_preparing()
             && !files.needs_turn()
-            && wakes.blocking_recv().is_none()
+            && !reconciliation.wait(&mut wakes)
         {
             files.close();
             break;
@@ -461,16 +455,7 @@ fn serve(
         recordings.pump();
         playbacks.pump();
         files.pump();
-        if let Some(scan) = &mut reconciliation {
-            match scan.advance(&mut store) {
-                Ok(false) => {}
-                Ok(true) => reconciliation = None,
-                Err(error) => {
-                    tracing::warn!(%error, "recording catalog scan interrupted");
-                    reconciliation = None;
-                }
-            }
-        }
+        reconciliation.advance(&mut store);
     }
 }
 
@@ -500,9 +485,11 @@ impl StorageWorker {
             stop: stopped.clone(),
             wake: wake.clone(),
         };
+        let runtime = tokio::runtime::Handle::current();
         let thread = std::thread::Builder::new()
             .name("rusterisk-storage".into())
             .spawn(move || {
+                let _runtime = runtime.enter();
                 match Store::open(&root) {
                     Ok(store) => {
                         if ready.send(Ok(())).is_ok() {
