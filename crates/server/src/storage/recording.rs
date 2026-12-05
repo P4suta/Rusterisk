@@ -441,7 +441,12 @@ impl RecordingSet {
                     reply,
                     lifetime,
                 } => {
-                    if overflow {
+                    if overflow
+                        && self
+                            .entries
+                            .get(&key)
+                            .is_some_and(|entry| entry.failure.is_none())
+                    {
                         report_failure(&mut self.failures, RecordingFailure::Capacity);
                     }
                     let result = self.cancel(&key);
@@ -498,6 +503,54 @@ mod tests {
 
     fn name() -> Result<ChannelId, WorkerError> {
         ChannelId::try_from("bounded".to_owned()).map_err(|_| WorkerError::Invalid)
+    }
+
+    #[test]
+    fn overflow_cancellation_keeps_the_first_failure_for_each_recording() -> Result<(), WorkerError>
+    {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let (messages, inbox) = mpsc::channel(MESSAGE_CAPACITY);
+        let mut recordings = RecordingSet::new(inbox);
+        for disk_full in [true, false] {
+            let (_frames, input) = mpsc::channel(3);
+            let (lifetime, receiver) = oneshot::channel();
+            let key = recordings.begin(
+                &store,
+                name()?,
+                8000,
+                rusterisk_api::RecordingIfExists::Fail,
+                input,
+                receiver,
+            )?;
+            if disk_full {
+                let error = StorageError::Io(std::io::ErrorKind::StorageFull.into());
+                recordings.failed(&error);
+                recordings
+                    .entries
+                    .get_mut(&key)
+                    .ok_or(WorkerError::Invalid)?
+                    .failure = Some(error);
+            }
+            messages
+                .try_send(RecordingMessage::Cancel {
+                    key,
+                    overflow: true,
+                    reply: None,
+                    lifetime,
+                })
+                .map_err(|_| WorkerError::Capacity)?;
+            recordings.pump();
+            let observed = recordings.observation();
+            let (count, reason) = if disk_full {
+                (1, super::RecordingFailure::DiskFull)
+            } else {
+                (2, super::RecordingFailure::Capacity)
+            };
+            assert_eq!(observed.failed_recordings, count);
+            assert_eq!(observed.last_failure, Some(reason));
+        }
+        Ok(())
     }
 
     #[tokio::test]
