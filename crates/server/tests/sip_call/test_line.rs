@@ -71,19 +71,34 @@ pub(super) async fn unavailable_consultation(
     desk: &Peer,
     account: &Auth,
     dialog: &str,
+    expected_status: u16,
 ) -> Result<(), ControlError> {
-    super::update_direction(&desk.signal, target, dialog, &desk.audio, 1, 2, "sendonly").await?;
+    super::update_direction(
+        &desk.signal,
+        target,
+        dialog,
+        desk.media()?,
+        1,
+        2,
+        "sendonly",
+    )
+    .await?;
     let number = "103";
     let id = invite(desk, target, account, number).await?;
     let failed = final_response(&desk.signal).await?;
     assert_eq!(failed.call_id_header().map_err(failure)?.value(), id);
-    assert!(
-        matches!(failed.status_code.code(), 480 | 486 | 503 | 603),
-        "unavailable desk returned {}",
-        failed.status_code
-    );
+    assert_eq!(failed.status_code.code(), expected_status);
     transaction_request(desk, target, number, Method::Ack, &failed).await?;
-    super::update_direction(&desk.signal, target, dialog, &desk.audio, 2, 3, "sendrecv").await
+    super::update_direction(
+        &desk.signal,
+        target,
+        dialog,
+        desk.media()?,
+        2,
+        3,
+        "sendrecv",
+    )
+    .await
 }
 
 pub(super) async fn cancel(

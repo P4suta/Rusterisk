@@ -262,7 +262,7 @@ async fn exercise(
     )
     .map_err(failure)?;
     match trial {
-        NativeTrial::Calls(path) => phones.exercise(config, target, path).await?,
+        NativeTrial::Calls(path) => phones.exercise(config, target, path, 603).await?,
         NativeTrial::Cutover => phones.cutover(config, target, directory, &client).await?,
     }
     let channels = client.channels().await.map_err(failure)?;

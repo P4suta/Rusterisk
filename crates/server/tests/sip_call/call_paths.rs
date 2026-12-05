@@ -122,6 +122,7 @@ impl Phones {
         gateway: &Auth,
         alice: &Auth,
         bob: &Auth,
+        unavailable: u16,
     ) -> Result<(), ControlError> {
         super::test_line::cancel(target, &self.gateway, gateway, [&self.alice, &self.bob]).await?;
         for (answering, account, other, other_name) in [
@@ -140,7 +141,11 @@ impl Phones {
                     &account.username,
                     async |dialog| {
                         super::test_line::unavailable_consultation(
-                            target, answering, account, &dialog,
+                            target,
+                            answering,
+                            account,
+                            &dialog,
+                            unavailable,
                         )
                         .await
                     }
@@ -155,6 +160,7 @@ impl Phones {
         config: &Config,
         target: SocketAddr,
         path: CallPath,
+        unavailable: u16,
     ) -> Result<(), ControlError> {
         let alice = account(config, "alice")?;
         let bob = account(config, "bob")?;
@@ -168,8 +174,14 @@ impl Phones {
                     call(target, &self.bob, bob, "101", &self.alice, "alice").await
                 }
                 CallPath::IncomingTrunk => {
-                    self.incoming_line(target, account(config, "gateway")?, alice, bob)
-                        .await
+                    self.incoming_line(
+                        target,
+                        account(config, "gateway")?,
+                        alice,
+                        bob,
+                        unavailable,
+                    )
+                    .await
                 }
                 CallPath::OutgoingTrunk => {
                     call(target, &self.alice, alice, "901", &self.gateway, "5551200").await
@@ -234,7 +246,7 @@ async fn compare(path: CallPath) -> Result<(), ControlError> {
         reference.install(&sip, extensions.as_bytes()).await?;
         let task = tokio::spawn(async move {
             Wait::Scenario
-                .bounded(phones.exercise(&config, SocketAddr::new(server.into(), 5060), path))
+                .bounded(phones.exercise(&config, SocketAddr::new(server.into(), 5060), path, 404))
                 .await
                 .map_err(failure)?
         });
