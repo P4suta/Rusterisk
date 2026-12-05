@@ -10,7 +10,7 @@ use rsipstack::sip::{HeadersExt, Method};
 use rusterisk_config::{Codec, Config};
 use rusterisk_media::{AudioFormat, RtpSender};
 use rusterisk_server::ControlError;
-use rusterisk_sip::Session;
+use rusterisk_sip::{Session, MAX_MESSAGE};
 use rusterisk_test_support::Wait;
 use std::net::SocketAddr;
 
@@ -25,9 +25,9 @@ impl Phones {
         }
         let number = "5550101";
         let id = invite(&self.gateway, target, account(config, "gateway")?, number).await?;
-        let mut alice_packet = [0; 1];
-        let mut bob_packet = [0; 1];
-        Wait::Ready
+        let mut alice_packet = vec![0; MAX_MESSAGE + 1];
+        let mut bob_packet = vec![0; MAX_MESSAGE + 1];
+        let ((alice_size, _), (bob_size, _)) = Wait::Ready
             .bounded(async {
                 tokio::try_join!(
                     self.alice.signal.peek_from(&mut alice_packet),
@@ -37,6 +37,10 @@ impl Phones {
             .await
             .map_err(failure)?
             .map_err(failure)?;
+        assert!(
+            alice_size < alice_packet.len() && bob_size < bob_packet.len(),
+            "both queued invitations must fit in the receive buffers"
+        );
         let ((alice_media, _, alice_ack), (bob_media, _, bob_ack)) = tokio::try_join!(
             answer_dialog_at(
                 &self.alice.signal,
