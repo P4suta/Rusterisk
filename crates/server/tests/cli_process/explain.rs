@@ -19,6 +19,57 @@ fn settings(root: &Path, http: &TcpListener, dialplan: &str) -> io::Result<()> {
 }
 
 #[test]
+fn explain_keeps_other_routes_when_application_arguments_are_rejected() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let plan = concat!(
+        "[office]\n",
+        "exten => 101,1,Hangup()\n",
+        "exten => 200,1,Dial(PJSIP/bob,20,t)\n",
+        "exten => 201,1,Dial(PJSIP/bob,0)\n",
+        "exten => 202,1,Dial(SIP/private-peer)\n",
+        "exten => 203,1,Dial(PJSIP/bob,private-timeout)\n",
+        "exten => 204,1,Set(private-variable)\n",
+        "exten => 205,1,Wait(private-duration)\n",
+        "exten => 206,1,Goto(101,private-priority)\n",
+        "exten => 207,1,Stasis()\n",
+        "exten => 208,1,AGI(private-script)\n",
+        "exten => 102,1,Dial(PJSIP/alice)\n",
+    );
+    settings(root.path(), &listener, plan)?;
+    let plain = run(root.path(), &[OsStr::new("--check-config")])?;
+    assert_eq!(plain.status.code(), Some(2));
+    assert_eq!(
+        plain.stderr,
+        b"rusterisk: extensions.conf:3: unsupported Dial arguments\n"
+    );
+    let explained = run(
+        root.path(),
+        &[OsStr::new("--check-config"), OsStr::new("--explain")],
+    )?;
+    assert_eq!(explained.status.code(), plain.status.code());
+    assert_eq!(explained.stderr, plain.stderr);
+    let report = String::from_utf8(explained.stdout).map_err(io::Error::other)?;
+    for (i, app) in [
+        "Dial", "Dial", "Dial", "Dial", "Set", "Wait", "Goto", "Stasis", "AGI",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let location = format!(
+            "extensions.conf:{}  office/{},1  port unsupported {app} ",
+            i + 3,
+            i + 200
+        );
+        assert!(report.contains(&location), "missing {location} in {report}");
+    }
+    assert!(report.contains("office/101,1 Hangup"));
+    assert!(report.contains("office/102,1 Dial   PJSIP/alice"));
+    assert!(!report.contains("private-"));
+    Ok(())
+}
+
+#[test]
 fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;

@@ -1339,91 +1339,11 @@ impl Dialplan {
             let arguments = arguments
                 .strip_suffix(')')
                 .ok_or_else(|| error("unclosed application"))?;
-            let mut reject = |reason: &str| -> Result<(), ConfigError> {
-                unsupported(error(reason), &context, &extension, priority, name)?;
-                rejected += 1;
-                Ok(())
-            };
-            if let Err(reason) = validate_expansion(arguments) {
-                reject(reason)?;
-                continue;
-            }
-            let application = match name.to_ascii_lowercase().as_str() {
-                "noop" => Application::NoOp(arguments.into()),
-                "set" => {
-                    let (variable, value) = arguments
-                        .split_once('=')
-                        .ok_or_else(|| error("Set requires a variable and value"))?;
-                    if !valid_variable_expression(variable) {
-                        return Err(error("invalid Set variable"));
-                    }
-                    Application::Set {
-                        variable: variable.into(),
-                        value: value.into(),
-                    }
-                }
-                "answer" if arguments.is_empty() => Application::Answer,
-                "hangup" if arguments.is_empty() => Application::Hangup,
-                "playback" if valid_name(arguments) => Application::Playback(arguments.into()),
-                "wait" => Application::Wait(
-                    WaitDuration::parse(arguments).map_err(|reason| error(&reason.to_string()))?,
-                ),
-                "stasis" => {
-                    let mut parts = arguments.split(',');
-                    let name = parts.next().unwrap_or("");
-                    if !valid_name(name) {
-                        return Err(error("invalid Stasis application"));
-                    }
-                    Application::Stasis {
-                        application: name.into(),
-                        arguments: parts.map(String::from).collect(),
-                    }
-                }
-                "dial" => {
-                    let mut parts = arguments.split(',');
-                    let destinations: Vec<String> = parts
-                        .next()
-                        .unwrap_or("")
-                        .split('&')
-                        .map(String::from)
-                        .collect();
-                    if !runtime_validation::valid_dial_destinations(&destinations) {
-                        return Err(error("Dial requires PJSIP destinations"));
-                    }
-                    let timeout = parts
-                        .next()
-                        .filter(|value| !value.is_empty())
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| error("invalid Dial timeout"))?;
-                    if timeout == Some(0) || parts.next().is_some() {
-                        return Err(error("unsupported Dial arguments"));
-                    }
-                    Application::Dial {
-                        destinations,
-                        timeout,
-                    }
-                }
-                "goto" => {
-                    let parts: Vec<&str> = arguments.split(',').collect();
-                    let (context, extension, rank) = match parts.as_slice() {
-                        [rank] => (None, None, *rank),
-                        [extension, rank] => (None, Some((*extension).into()), *rank),
-                        [context, extension, rank] => {
-                            (Some((*context).into()), Some((*extension).into()), *rank)
-                        }
-                        _ => return Err(error("invalid Goto arguments")),
-                    };
-                    Application::Goto {
-                        context,
-                        extension,
-                        priority: rank
-                            .parse()
-                            .map_err(|_| error("Goto requires a numeric priority"))?,
-                    }
-                }
-                _ => {
-                    reject("unsupported application or arguments")?;
+            let application = match Application::parse(name, arguments, index + 1) {
+                Ok(application) => application,
+                Err(issue) => {
+                    unsupported(issue, &context, &extension, priority, name)?;
+                    rejected += 1;
                     continue;
                 }
             };
@@ -1440,6 +1360,89 @@ impl Dialplan {
             });
         }
         Ok(Self { steps })
+    }
+}
+
+impl Application {
+    fn parse(name: &str, arguments: &str, line: usize) -> Result<Self, ConfigError> {
+        let error = |reason: &str| ConfigError::at("extensions.conf", line, reason);
+        validate_expansion(arguments).map_err(error)?;
+        Ok(match name.to_ascii_lowercase().as_str() {
+            "noop" => Self::NoOp(arguments.into()),
+            "set" => {
+                let (variable, value) = arguments
+                    .split_once('=')
+                    .ok_or_else(|| error("Set requires a variable and value"))?;
+                if !valid_variable_expression(variable) {
+                    return Err(error("invalid Set variable"));
+                }
+                Self::Set {
+                    variable: variable.into(),
+                    value: value.into(),
+                }
+            }
+            "answer" if arguments.is_empty() => Self::Answer,
+            "hangup" if arguments.is_empty() => Self::Hangup,
+            "playback" if valid_name(arguments) => Self::Playback(arguments.into()),
+            "wait" => Self::Wait(
+                WaitDuration::parse(arguments).map_err(|reason| error(&reason.to_string()))?,
+            ),
+            "stasis" => {
+                let mut parts = arguments.split(',');
+                let name = parts.next().unwrap_or("");
+                if !valid_name(name) {
+                    return Err(error("invalid Stasis application"));
+                }
+                Self::Stasis {
+                    application: name.into(),
+                    arguments: parts.map(String::from).collect(),
+                }
+            }
+            "dial" => {
+                let mut parts = arguments.split(',');
+                let destinations: Vec<String> = parts
+                    .next()
+                    .unwrap_or("")
+                    .split('&')
+                    .map(String::from)
+                    .collect();
+                if !runtime_validation::valid_dial_destinations(&destinations) {
+                    return Err(error("Dial requires PJSIP destinations"));
+                }
+                let timeout = parts
+                    .next()
+                    .filter(|value| !value.is_empty())
+                    .map(str::parse)
+                    .transpose()
+                    .map_err(|_| error("invalid Dial timeout"))?;
+                if timeout == Some(0) || parts.next().is_some() {
+                    return Err(error("unsupported Dial arguments"));
+                }
+                Self::Dial {
+                    destinations,
+                    timeout,
+                }
+            }
+            "goto" => {
+                let parts: Vec<&str> = arguments.split(',').collect();
+                let (context, extension, rank) = match parts.as_slice() {
+                    [rank] => (None, None, *rank),
+                    [extension, rank] => (None, Some((*extension).into()), *rank),
+                    [context, extension, rank] => {
+                        (Some((*context).into()), Some((*extension).into()), *rank)
+                    }
+                    _ => return Err(error("invalid Goto arguments")),
+                };
+                Self::Goto {
+                    context,
+                    extension,
+                    priority: rank
+                        .parse()
+                        .map_err(|_| error("Goto requires a numeric priority"))?,
+                }
+            }
+            _ => return Err(error("unsupported application or arguments")),
+        })
     }
 }
 
