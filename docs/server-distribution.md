@@ -58,6 +58,86 @@ In PowerShell, pipe the password file to the packaged client.
 Get-Content -Raw .\ari-password.txt | .\bin\rusterisk-cli.exe doctor extension internal 102 --server http://127.0.0.1:8088 --username api --password-stdin
 ```
 
+## Try an incoming test line
+
+Work in a private copy of the sample configuration.
+Add the two test line fragments once to the copy.
+
+```sh
+cp -R config trial-config
+cat config/test-line-pjsip.conf >> trial-config/pjsip.conf
+cat config/test-line-extensions.conf >> trial-config/extensions.conf
+```
+
+Set separate passwords for `alice`, `bob`, `charlie`, and `gateway` in `trial-config/pjsip.conf`.
+Choose the management password in `trial-config/ari.conf`.
+Use SIP over UDP and G.711 μ-law for all four accounts.
+Register the phones as `alice`, `bob`, and `charlie` to receive calls at `101`, `102`, and `103`, respectively.
+Configure a local test gateway at `127.0.0.1:5070` to authenticate to Rusterisk as `gateway`.
+Extension `901` sends the number `5551200` to the gateway.
+The sample uses loopback for the gateway, phones, and listeners.
+
+Validate the trial settings and inspect the dialed numbers before starting Rusterisk.
+Stop the first-call server before starting a trial server on the same ports.
+
+```sh
+./bin/rusterisk --check-config --explain --config-dir trial-config
+./bin/rusterisk --config-dir trial-config --data-dir trial-data
+```
+
+The offline report follows fixed destinations and marks routes selected during a call.
+For unsupported operations such as `AGI`, the report identifies the migration location and the command returns a failing exit status.
+Port availability, live registration, and received audio require a running server.
+
+Call `5550101` from the gateway.
+Alice and Bob ring together for up to 15 seconds.
+Answer on either phone and listen in both directions.
+Hang up and call again without answering either phone to reach Charlie.
+Call `5550100` to enter the Stasis app `reception`.
+An unavailable app sends the caller to the same ring group.
+
+## Diagnose a missed call and restore the route
+
+Keep a copy of the working dialplan before changing one number.
+
+```sh
+cp trial-config/extensions.conf trial-extensions.backup
+```
+
+After the phones register, run the live diagnosis for the incoming number.
+
+```sh
+./bin/rusterisk-cli doctor extension from-line 5550101 --server http://127.0.0.1:8088 --username api --password-stdin < ari-password.txt
+```
+
+Check the context and the dialed digits if the diagnosis has no matching route.
+If the route names the expected phone but its registration is absent, check its SIP server, authentication username, and password, then register it again.
+If the phone answers but speech is missing, inspect both channels with `doctor channel` and repeat the two-way audio test.
+
+To rehearse a cutover, keep an answered call to `5550101` open.
+In `trial-config/extensions.conf`, change only the first `Dial` for `5550101` to `Dial(PJSIP/charlie,15)`.
+Check the configuration before asking the running server to reload it.
+
+```sh
+./bin/rusterisk --check-config --explain --config-dir trial-config
+./bin/rusterisk-cli reload --server http://127.0.0.1:8088 --username api --password-stdin < ari-password.txt
+```
+
+Place a second gateway call to `5550101` and answer as Charlie.
+Hang up the second call and keep the first call connected.
+To rehearse a missed call, unregister Charlie and use the live diagnosis to identify the unavailable destination.
+Restore the saved dialplan, validate it, and reload the running server.
+
+```sh
+cp trial-extensions.backup trial-config/extensions.conf
+./bin/rusterisk --check-config --explain --config-dir trial-config
+./bin/rusterisk-cli reload --server http://127.0.0.1:8088 --username api --password-stdin < ari-password.txt
+```
+
+Repeat the live diagnosis and call the number again to reach Alice or Bob.
+Speak in both directions on the original call before hanging up.
+For a carrier trial, direct only the selected number or line to the tested route and keep its previous destination for rollback.
+
 ## Upgrade or restore a backup
 
 Stop the server and all standalone recording writers that share the data directory.
