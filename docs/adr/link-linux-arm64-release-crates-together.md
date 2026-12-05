@@ -27,7 +27,7 @@ Revisit the settings if compilation or runtime exceeds its budget.
 
 ## Confirmation
 
-On CPUs 0 and 1, [five alternating trials per build](../reference-comparisons.md#compare-server-load) met all limits at 0, 2, 16, and 64 connections.
+On CPUs 0 and 1, `42cb75b` met all limits in [five alternating trials per build](../reference-comparisons.md#compare-server-load) at 0, 2, 16, and 64 connections.
 At 16 connections, `v0.2.0` first-audio medians were 22.387/22.394 ms and maxima were 23.916/23.925 ms, in left/right order.
 Candidate medians were 23.364/23.480 ms and maxima were 24.065/24.069 ms.
 A separate run with the previous candidate first exceeded the 16-connection limit by 0.727 ms.
