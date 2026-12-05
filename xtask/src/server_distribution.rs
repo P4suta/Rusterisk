@@ -114,7 +114,7 @@ impl fmt::Display for CandidateNameError {
 
 impl std::error::Error for CandidateNameError {}
 
-pub(crate) const SERVER_FILE_COUNT: usize = 10;
+pub(crate) const SERVER_FILE_COUNT: usize = 12;
 
 impl ServerTarget {
     pub const ALL: [Self; 5] = [
@@ -185,6 +185,8 @@ impl ServerTarget {
             "config/pjsip.conf",
             "config/rtp.conf",
             "config/extensions.conf",
+            "config/test-line-pjsip.conf",
+            "config/test-line-extensions.conf",
         ]
     }
 }

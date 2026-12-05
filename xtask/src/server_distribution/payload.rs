@@ -117,6 +117,8 @@ impl ServerPayload {
             file("config/pjsip.conf", &mut read)?,
             file("config/rtp.conf", &mut read)?,
             file("config/extensions.conf", &mut read)?,
+            file("config/test-line-pjsip.conf", &mut read)?,
+            file("config/test-line-extensions.conf", &mut read)?,
         ];
         Ok(Self { name, files })
     }

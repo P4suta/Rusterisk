@@ -67,6 +67,8 @@ repository = "https://github.com/P4suta/Rusterisk"
         "config/pjsip.conf",
         "config/rtp.conf",
         "config/extensions.conf",
+        "config/test-line-pjsip.conf",
+        "config/test-line-extensions.conf",
         "tests/interop/node-ari-client/eslint.config.mjs",
         "tests/interop/node-ari-client/tsconfig.json",
     ] {

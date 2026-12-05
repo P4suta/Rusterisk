@@ -19,6 +19,8 @@ fn inputs() -> BTreeMap<&'static str, Vec<u8>> {
         "config/pjsip.conf",
         "config/rtp.conf",
         "config/extensions.conf",
+        "config/test-line-pjsip.conf",
+        "config/test-line-extensions.conf",
     ]
     .into_iter()
     .map(|path| (path, format!("source bytes for {path}\n").into_bytes()))
@@ -62,7 +64,7 @@ fn server_payload_captures_exact_license_configuration_documentation_and_binary_
         captured.get("bin/rusterisk-cli").copied(),
         Some(cli.as_slice())
     );
-    assert_eq!(captured.len(), 10);
+    assert_eq!(captured.len(), 12);
     assert_eq!(
         captured.get("bin/rusterisk").copied(),
         Some(binary.as_slice())
@@ -81,6 +83,8 @@ fn server_payload_captures_exact_license_configuration_documentation_and_binary_
         "config/pjsip.conf",
         "config/rtp.conf",
         "config/extensions.conf",
+        "config/test-line-pjsip.conf",
+        "config/test-line-extensions.conf",
         "LICENSE-APACHE",
     ] {
         assert_eq!(

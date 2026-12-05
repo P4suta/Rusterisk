@@ -149,6 +149,8 @@ impl<'a> ServerOciContext<'a> {
                 ("pjsip.conf", false),
                 ("rtp.conf", false),
                 ("extensions.conf", false),
+                ("test-line-pjsip.conf", false),
+                ("test-line-extensions.conf", false),
             ],
         )?;
         directory(&payload.join("data"), &[])?;
