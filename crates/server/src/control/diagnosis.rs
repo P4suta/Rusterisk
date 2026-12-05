@@ -64,7 +64,7 @@ impl Control {
             .map(|(id, _)| id.clone())
             .collect();
         let routes = &self.settings.get(self.settings.current())?.routes;
-        let trace = RouteTrace::new(routes, &context, &extension);
+        let trace = RouteTrace::from_priority(routes, &context, &extension, 1);
         let destinations = trace
             .targets
             .iter()
@@ -95,7 +95,12 @@ struct RouteTrace {
 }
 
 impl RouteTrace {
-    fn new(routes: &rusterisk_config::CompiledDialplan, context: &str, extension: &str) -> Self {
+    fn from_priority(
+        routes: &rusterisk_config::CompiledDialplan,
+        context: &str,
+        extension: &str,
+        priority: u16,
+    ) -> Self {
         let mut trace = Self {
             steps: Vec::new(),
             disposition: Disposition::Missing,
@@ -103,7 +108,7 @@ impl RouteTrace {
             targets: Vec::new(),
         };
         trace.disposition = trace
-            .follow(routes, context, extension)
+            .follow(routes, context, extension, priority)
             .unwrap_or(Disposition::Limit);
         trace
     }
@@ -113,10 +118,10 @@ impl RouteTrace {
         routes: &rusterisk_config::CompiledDialplan,
         context: &str,
         extension: &str,
+        mut priority: u16,
     ) -> Result<Disposition, ExpansionLimit> {
         let mut site = context.to_owned();
         let mut number = extension.to_owned();
-        let mut priority = 1;
         let mut seen = BTreeSet::new();
         Ok(loop {
             let Some(index) = routes.position(&site, &number, priority) else {
@@ -200,12 +205,26 @@ pub fn explain_dialplan(
     mut output: impl std::io::Write,
 ) -> std::io::Result<()> {
     let routes = plan.compile();
-    for start in routes
-        .program()
-        .steps
-        .iter()
-        .filter(|step| step.priority == 1)
-    {
+    for start in &routes.program().steps {
+        if start.priority > 1 {
+            let Some(previous) =
+                routes.position(&start.context, &start.extension, start.priority - 1)
+            else {
+                continue;
+            };
+            let operation = match &routes.program().steps[usize::from(previous)].application {
+                Application::Dial { .. } => "Dial",
+                Application::Stasis { .. } => "Stasis",
+                Application::Answer
+                | Application::Goto { .. }
+                | Application::Hangup
+                | Application::NoOp(_)
+                | Application::Playback(_)
+                | Application::Set { .. }
+                | Application::Wait(_) => continue,
+            };
+            write!(output, "if {operation} returns: ")?;
+        }
         write!(
             output,
             "{}/{}  ",
@@ -216,7 +235,8 @@ pub fn explain_dialplan(
             writeln!(output, "pattern matched at call time")?;
             continue;
         }
-        let trace = RouteTrace::new(&routes, &start.context, &start.extension);
+        let trace =
+            RouteTrace::from_priority(&routes, &start.context, &start.extension, start.priority);
         for step in &trace.steps {
             write!(
                 output,

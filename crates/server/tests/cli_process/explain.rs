@@ -22,7 +22,7 @@ fn settings(root: &Path, http: &TcpListener, dialplan: &str) -> io::Result<()> {
 fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    settings(root.path(), &listener, "[office]\nexten => 10,1,Goto(desk,12,1)\nexten => 11,1,Goto(${TARGET},1)\nexten => _9X.,1,Dial(PJSIP/${EXTEN}@gateway)\n[desk]\nexten => 12,1,Dial(PJSIP/alice&PJSIP/bob)\nexten => 13,1,Stasis(reception)\n")?;
+    settings(root.path(), &listener, "[office]\nexten => 10,1,Goto(desk,12,1)\nexten => 11,1,Goto(${TARGET},1)\nexten => _9X.,1,Dial(PJSIP/${EXTEN}@gateway)\n[desk]\nexten => 12,1,Dial(PJSIP/alice&PJSIP/bob)\nsame => n,Dial(PJSIP/charlie)\nexten => 13,1,Stasis(reception)\nsame => n,Goto(desk,12,1)\n")?;
     let output = run(
         root.path(),
         &[OsStr::new("--explain"), OsStr::new("--check-config")],
@@ -44,6 +44,9 @@ fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -
         "call time",
         "Stasis",
         "reception",
+        "if Dial returns",
+        "PJSIP/charlie",
+        "if Stasis returns",
     ] {
         assert!(stdout.contains(text), "missing {text}: {stdout}");
     }
