@@ -65,11 +65,47 @@ impl Phones {
         })
     }
 
-    pub(super) fn settings(&self) -> Result<(String, String), ControlError> {
+    pub(super) fn settings(
+        &self,
+        directory: &std::path::Path,
+    ) -> Result<(String, String), ControlError> {
+        let combined = |name: &str| -> Result<String, ControlError> {
+            let mut source = std::fs::read_to_string(directory.join(name)).map_err(failure)?;
+            source.push_str(
+                &std::fs::read_to_string(directory.join(format!("test-line-{name}")))
+                    .map_err(failure)?,
+            );
+            Ok(source)
+        };
         let gateway = self.gateway.contact()?;
-        let sip = format!("{}\n[gateway-auth]\ntype=auth\nauth_type=userpass\nusername=gateway\npassword=development-gateway\n[gateway]\ntype=aor\ncontact=sip:gateway@{gateway}\n[gateway]\ntype=endpoint\ntransport=udp\nauth=gateway-auth\naors=gateway\ncontext=from-line\ndisallow=all\nallow=ulaw\n", include_str!("../../../../config/pjsip.conf"));
-        let extensions = format!("{}exten => 901,1,Dial(PJSIP/5551200@gateway)\n[from-line]\nexten => 5550101,1,Dial(PJSIP/alice)\n", include_str!("../../../../config/extensions.conf"));
-        Ok((sip, extensions))
+        let sip = combined("pjsip.conf")?.replace(
+            "sip:gateway@127.0.0.1:5070",
+            &format!("sip:gateway@{gateway}"),
+        );
+        Ok((sip, combined("extensions.conf")?))
+    }
+
+    async fn incoming_line(&self, target: SocketAddr, gateway: &Auth) -> Result<(), ControlError> {
+        for (answering, name, other, other_name) in [
+            (&self.alice, "alice", &self.bob, "bob"),
+            (&self.bob, "bob", &self.alice, "alice"),
+        ] {
+            let cancelled = async {
+                let (invite, peer) =
+                    super::late_answer::receive(&other.signal, rsipstack::sip::Method::Invite)
+                        .await?;
+                assert_eq!(
+                    invite.uri.auth.as_ref().map(|auth| auth.user.as_str()),
+                    Some(other_name)
+                );
+                super::late_answer::ringing(other, &invite, peer).await
+            };
+            tokio::try_join!(
+                cancelled,
+                call(target, &self.gateway, gateway, "5550101", answering, name)
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) async fn exercise(
@@ -110,17 +146,7 @@ impl Phones {
                     call(target, &self.alice, alice, "102", &self.bob, "bob").await?;
                     call(target, &self.bob, bob, "101", &self.alice, "alice").await
                 }
-                CallPath::IncomingTrunk => {
-                    call(
-                        target,
-                        &self.gateway,
-                        account("gateway")?,
-                        "5550101",
-                        &self.alice,
-                        "alice",
-                    )
-                    .await
-                }
+                CallPath::IncomingTrunk => self.incoming_line(target, account("gateway")?).await,
                 CallPath::OutgoingTrunk => {
                     call(target, &self.alice, alice, "901", &self.gateway, "5551200").await
                 }
@@ -175,7 +201,8 @@ async fn compare(path: CallPath) -> Result<(), ControlError> {
         return Err(ControlError::Invalid("Invalid reference peer address"));
     }
     let phones = Phones::bind(Ipv4Addr::UNSPECIFIED.into(), callback.into()).await?;
-    let (sip, extensions) = phones.settings()?;
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let (sip, extensions) = phones.settings(&source)?;
     let config = Config::parse(
         include_str!("../../../../config/http.conf"),
         include_str!("../../../../config/ari.conf"),

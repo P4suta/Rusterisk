@@ -122,7 +122,7 @@ async fn answer_dialog_at(
 ) -> Result<(SocketAddr, String, AckIdentity), ControlError> {
     use rsipstack::sip::headers::untyped::ToTypedHeader;
 
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     let (size, peer) = Wait::Ready
         .bounded(signal.recv_from(&mut bytes))
         .await
@@ -733,7 +733,7 @@ async fn control_requests_establish_two_sip_calls_and_bridge_received_audio(
 }
 
 async fn response(signal: &UdpSocket) -> Result<rsipstack::sip::Response, ControlError> {
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     let (size, _) = Wait::Ready
         .bounded(signal.recv_from(&mut bytes))
         .await
@@ -1361,7 +1361,7 @@ async fn dialplan_and_http_playback_deliver_sound_and_recording_audio_before_com
 }
 
 async fn finish_bye(socket: &UdpSocket) -> Result<(), ControlError> {
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     for _ in 0..4 {
         let (size, peer) = Wait::Ready
             .bounded(socket.recv_from(&mut bytes))

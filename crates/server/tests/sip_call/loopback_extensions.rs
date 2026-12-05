@@ -116,7 +116,7 @@ pub(super) async fn call(
         caller.media()?,
         Invitation {
             extension: number,
-            call_id: number,
+            call_id: &uuid::Uuid::new_v4().to_string(),
             from_tag: "calling-phone",
         },
         &account.username,
@@ -300,7 +300,7 @@ async fn run(
             fs::read_to_string(source.join("pjsip.conf")).map_err(failure)?,
             fs::read_to_string(source.join("extensions.conf")).map_err(failure)?,
         ),
-        CallPath::IncomingTrunk | CallPath::OutgoingTrunk => phones.settings()?,
+        CallPath::IncomingTrunk | CallPath::OutgoingTrunk => phones.settings(source)?,
     };
     fs::write(settings.join("extensions.conf"), extensions).map_err(failure)?;
     let address = config

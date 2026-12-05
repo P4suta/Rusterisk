@@ -26,7 +26,7 @@ pub(super) async fn receive(
     socket: &UdpSocket,
     expected: Method,
 ) -> Result<(Request, SocketAddr), ControlError> {
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     let (size, peer) = Wait::Ready
         .bounded(socket.recv_from(&mut bytes))
         .await
@@ -256,7 +256,11 @@ async fn exchange(
     Ok(())
 }
 
-async fn ringing(peer: &Peer, invite: &Request, target: SocketAddr) -> Result<(), ControlError> {
+pub(super) async fn ringing(
+    peer: &Peer,
+    invite: &Request,
+    target: SocketAddr,
+) -> Result<(), ControlError> {
     let tagged = format!(
         "{};tag=dial-limit",
         invite.to_header().map_err(failure)?.value()

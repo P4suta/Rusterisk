@@ -417,7 +417,7 @@ pub(super) async fn acknowledge(
     socket: &UdpSocket,
     expected: &AckIdentity,
 ) -> Result<(), ControlError> {
-    let mut bytes = [0; 16385];
+    let mut bytes = vec![0; 16385];
     let (size, peer) = Wait::Ready
         .bounded(socket.recv_from(&mut bytes))
         .await
