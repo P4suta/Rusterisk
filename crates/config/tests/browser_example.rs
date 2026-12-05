@@ -41,6 +41,19 @@ fn browser_example_configuration_keeps_services_local_and_matches_registered_add
         .steps
         .iter()
         .any(|step| step.context == "internal" && step.extension == "100"));
+    for (number, target) in [
+        ("101", "PJSIP/alice-endpoint"),
+        ("102", "PJSIP/bob-endpoint"),
+    ] {
+        let found = config.dialplan.position("internal", number, 1);
+        assert!(
+            found.is_some_and(
+                |index| matches!(&config.dialplan.steps[usize::from(index)].application,
+            rusterisk_config::Application::Dial { destinations, .. } if destinations == &[target])
+            ),
+            "{number} must dial {target}"
+        );
+    }
     assert!(!format!("{config:?}").contains("test-password"));
     Ok(())
 }

@@ -177,18 +177,14 @@ async fn rusterisk(
     listener: TcpListener,
 ) -> Result<(), ControlError> {
     let ui = listener.local_addr().map_err(failure)?;
-    let mut sip = "[browser]\ntype=transport\nprotocol=ws\nbind=127.0.0.1\n".to_owned();
-    for name in ["alice", "bob"] {
-        sip.push_str(&format!("[{name}-auth]\ntype=auth\nusername={name}\npassword=test-password\n[{name}]\ntype=aor\nmax_contacts=1\n[{name}-endpoint]\ntype=endpoint\ntransport=browser\nauth={name}-auth\naors={name}\nallow=ulaw\nwebrtc=yes\ndtmf_mode=info\ncontext=internal\n"));
-    }
     let mut config = Config::parse(
         "[general]\nbindaddr=127.0.0.1\n",
         &format!(
             "[general]\nallowed_origins=http://{ui}\n[app]\ntype=user\npassword=test-password\n"
         ),
-        &sip,
+        include_str!("../../../examples/browser/config/pjsip.conf"),
         "",
-        "[internal]\nexten => 100,1,Stasis(calls)\n",
+        include_str!("../../../examples/browser/config/extensions.conf"),
     )
     .map_err(failure)?;
     config.http.bind.set_port(0);
