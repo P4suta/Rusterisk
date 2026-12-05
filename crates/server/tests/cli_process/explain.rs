@@ -63,7 +63,7 @@ fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -
 fn explain_identifies_migration_work_and_preserves_the_validation_failure() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    settings(root.path(), &listener, "[office]\nexten => 20,1,Answer()\nsame => n,AGI(private-script,private-value)\nexten => 21,1,Queue(private-queue)\n")?;
+    settings(root.path(), &listener, "[office]\nexten => 20,1,Answer()\nsame => n,AGI(private-script,private-value)\nexten => 21,1,Queue(private-queue)\nexten => 22,1,EAGI(private-script,${DB(private-value)})\n")?;
     let plain = run(root.path(), &[OsStr::new("--check-config")])?;
     assert_eq!(plain.status.code(), Some(2));
     assert_eq!(
@@ -84,6 +84,8 @@ fn explain_identifies_migration_work_and_preserves_the_validation_failure() -> i
         "extensions.conf:4",
         "office/21",
         "Queue",
+        "extensions.conf:5",
+        "EAGI",
     ] {
         assert!(report.contains(text), "missing {text}: {report}");
     }

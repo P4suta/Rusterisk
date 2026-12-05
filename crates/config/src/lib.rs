@@ -1309,7 +1309,15 @@ impl Dialplan {
             let arguments = arguments
                 .strip_suffix(')')
                 .ok_or_else(|| error("unclosed application"))?;
-            validate_expansion(arguments).map_err(error)?;
+            let mut reject = |reason: &str| -> Result<(), ConfigError> {
+                unsupported(error(reason), &context, &extension, priority, name)?;
+                rejected += 1;
+                Ok(())
+            };
+            if let Err(reason) = validate_expansion(arguments) {
+                reject(reason)?;
+                continue;
+            }
             let application = match name.to_ascii_lowercase().as_str() {
                 "noop" => Application::NoOp(arguments.into()),
                 "set" => {
@@ -1385,14 +1393,7 @@ impl Dialplan {
                     }
                 }
                 _ => {
-                    unsupported(
-                        error("unsupported application or arguments"),
-                        &context,
-                        &extension,
-                        priority,
-                        name,
-                    )?;
-                    rejected += 1;
+                    reject("unsupported application or arguments")?;
                     continue;
                 }
             };
