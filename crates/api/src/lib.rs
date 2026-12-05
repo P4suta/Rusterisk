@@ -686,10 +686,9 @@ impl Operation {
             return None;
         }
         Some(match name {
-            "deadline_seconds" | "timeout" | "priority" | "before" | "between" | "duration"
-            | "after" | "maxDurationSeconds" | "maxSilenceSeconds" | "offsetms" | "skipms" => {
-                ParameterKind::Integer
-            }
+            "limit" | "deadline_seconds" | "timeout" | "priority" | "before" | "between"
+            | "duration" | "after" | "maxDurationSeconds" | "maxSilenceSeconds" | "offsetms"
+            | "skipms" => ParameterKind::Integer,
             "beep" | "subscribeAll" => ParameterKind::Boolean,
             "channel" | "eventSource" | "media" | "only" => ParameterKind::StringList,
             "variables" => ParameterKind::Variables,

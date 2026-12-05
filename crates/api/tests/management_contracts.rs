@@ -8,6 +8,15 @@ fn history_and_conditional_archiving_have_authenticated_management_routes() {
     let document = openapi();
     let history = &document["paths"]["/rusterisk/call-history"]["get"];
     assert_eq!(history["operationId"], "history.list");
+    let metadata = ManagementOperation::CallHistory.metadata();
+    assert_eq!(
+        metadata.parameter_kind("limit"),
+        Some(rusterisk_api::ParameterKind::Integer)
+    );
+    assert_eq!(
+        metadata.parameter_kind("cursor"),
+        Some(rusterisk_api::ParameterKind::String)
+    );
     let archive = &document["paths"]["/rusterisk/recordings/{recordingName}/archive"];
     assert!(archive["get"]["responses"]["200"]["headers"]["ETag"].is_object());
     let deletion = &archive["delete"];
