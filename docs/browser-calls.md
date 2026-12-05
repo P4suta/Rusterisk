@@ -72,7 +72,9 @@ mise x -- just interop browser --run --image "$browser_image" --reference-image 
 ```
 
 Both servers passed on Linux ARM64 with Playwright `1.65.1`, Chromium `159.0.8154.6`, and the `ulaw` codec.
-The runs matched 660 Hz at Alice, 440 Hz at Bob, and both test signals in each stored recording.
+The direct calls to `102` and `101` delivered 660 Hz to Alice and 440 Hz to Bob on both servers.
+Both browsers released microphone capture after each hangup.
+The separate Stasis call to `100` delivered the same tones and preserved both signals in each stored recording.
 The tests use loopback signaling and gather Asterisk media candidates on the isolated bridge.
 VoiceOver, network address translation (NAT) traversal, and [Traversal Using Relays around NAT](https://www.rfc-editor.org/rfc/rfc8656.html) media relays remain unverified.
 
