@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 mod dialplan_pattern;
@@ -444,7 +444,27 @@ impl Config {
                     Ok(())
                 });
             if let Some(error) = first {
-                report.partial_dialplan = parsed.ok();
+                report.partial_dialplan = parsed.ok().map(|mut plan| {
+                    let rejected: BTreeSet<_> = report
+                        .points
+                        .iter()
+                        .map(|point| {
+                            (
+                                point.context.as_str(),
+                                point.extension.as_str(),
+                                point.priority,
+                            )
+                        })
+                        .collect();
+                    plan.steps.retain(|step| {
+                        !rejected.contains(&(
+                            step.context.as_str(),
+                            step.extension.as_str(),
+                            step.priority,
+                        ))
+                    });
+                    plan
+                });
                 Err(error)
             } else {
                 parsed

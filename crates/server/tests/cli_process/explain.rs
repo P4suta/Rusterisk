@@ -66,7 +66,7 @@ fn explain_traces_static_numbers_and_labels_call_time_routes_without_binding() -
 fn explain_identifies_migration_work_and_preserves_the_validation_failure() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    settings(root.path(), &listener, "[office]\nexten => 20,1,Answer()\nsame => n,AGI(private-script,private-value)\nexten => 21,1,Queue(private-queue)\nexten => 22,1,EAGI(private-script,${DB(private-value)})\nexten => 30,1,Goto(31,1)\nexten => 31,1,Dial(PJSIP/bob)\nexten => 32,1,Goto(20,2)\n")?;
+    settings(root.path(), &listener, "[office]\nexten => 20,1,Answer()\nsame => n,AGI(private-script,private-value)\nexten => 21,1,Queue(private-queue)\nexten => 22,1,EAGI(private-script,${DB(private-value)})\nexten => 30,1,Goto(31,1)\nexten => 31,1,Dial(PJSIP/bob)\nexten => 32,1,Goto(20,2)\nexten => 40,1,AGI(private-script)\nexten => 40,1,Dial(PJSIP/ambiguous)\n")?;
     let plain = run(root.path(), &[OsStr::new("--check-config")])?;
     assert_eq!(plain.status.code(), Some(2));
     assert_eq!(
@@ -98,6 +98,7 @@ fn explain_identifies_migration_work_and_preserves_the_validation_failure() -> i
         .lines()
         .any(|line| line.contains("office/32")
             && line.contains("route unresolved in partial dialplan")));
+    assert!(!report.contains("PJSIP/ambiguous"));
     assert!(!report.contains("private-"));
     assert!(!report.contains("Configuration valid."));
     Ok(())
