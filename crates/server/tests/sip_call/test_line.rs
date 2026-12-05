@@ -57,6 +57,27 @@ async fn invite(
     Ok(call_id)
 }
 
+pub(super) async fn decline(desk: &Peer, expected: &str) -> Result<(), ControlError> {
+    let (invite, target) = late_answer::receive(&desk.signal, Method::Invite).await?;
+    assert_eq!(
+        invite.uri.auth.as_ref().map(|auth| auth.user.as_str()),
+        Some(expected)
+    );
+    let to = format!("{};tag=busy", invite.to_header().map_err(failure)?.value());
+    let busy = late_answer::reply(&invite, "486 Busy Here", &to, "", "")?;
+    desk.signal
+        .send_to(busy.as_bytes(), target)
+        .await
+        .map_err(failure)?;
+    let (ack, peer) = late_answer::receive(&desk.signal, Method::Ack).await?;
+    assert_eq!(peer, target);
+    assert_eq!(
+        ack.call_id_header().map_err(failure)?,
+        invite.call_id_header().map_err(failure)?
+    );
+    Ok(())
+}
+
 pub(super) async fn ring_until_cancelled(desk: &Peer, expected: &str) -> Result<(), ControlError> {
     let (invite, target) = late_answer::receive(&desk.signal, Method::Invite).await?;
     assert_eq!(

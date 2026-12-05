@@ -155,6 +155,34 @@ impl Phones {
         Ok(())
     }
 
+    async fn reception_fallback(
+        &self,
+        config: &Config,
+        target: SocketAddr,
+    ) -> Result<(), ControlError> {
+        let charlie = account(config, "charlie")?;
+        let third = Peer::bind(
+            self.alice.signal.local_addr().map_err(failure)?.ip(),
+            self.alice.contact()?.ip(),
+        )
+        .await?;
+        contact(&third, charlie, target, 300).await?;
+        let called = tokio::try_join!(
+            super::test_line::decline(&self.alice, "alice"),
+            super::test_line::decline(&self.bob, "bob"),
+            call(
+                target,
+                &self.gateway,
+                account(config, "gateway")?,
+                "5550100",
+                &third,
+                "charlie"
+            )
+        )
+        .map(|_| ());
+        combine(called, contact(&third, charlie, target, 0).await)
+    }
+
     pub(super) async fn exercise(
         &self,
         config: &Config,
@@ -181,7 +209,8 @@ impl Phones {
                         bob,
                         unavailable,
                     )
-                    .await
+                    .await?;
+                    self.reception_fallback(config, target).await
                 }
                 CallPath::OutgoingTrunk => {
                     call(target, &self.alice, alice, "901", &self.gateway, "5551200").await
