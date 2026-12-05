@@ -488,6 +488,17 @@ async fn dispatch(
             codec: "PCMU".into(),
             conditions: [condition.to_owned()].into(),
         };
+        let browser_profile = |path: &str, route: &str| VerifiedCallPath {
+            path: path.into(),
+            signaling: "SIP over WebSocket".into(),
+            media: "DTLS-SRTP".into(),
+            codec: "PCMU".into(),
+            conditions: Vec::from([
+                "Chromium on Linux ARM64".into(),
+                route.into(),
+                "ICE host candidates on an isolated network".into(),
+            ]),
+        };
         let operations = rusterisk_api::OPERATIONS
             .iter()
             .map(|operation| OperationCapability {
@@ -502,17 +513,8 @@ async fn dispatch(
                 sip_call_profile("registered_extensions", "Two registered phones on extensions 101 and 102"),
                 sip_call_profile("incoming_sip_trunk", "Authenticated trunk to a registered phone by dialed number"),
                 sip_call_profile("outgoing_sip_trunk", "Registered phone to a static trunk contact with an explicit destination number"),
-                VerifiedCallPath {
-                path: "webrtc_application".into(),
-                signaling: "SIP over WebSocket".into(),
-                media: "DTLS-SRTP".into(),
-                codec: "PCMU".into(),
-                conditions: Vec::from([
-                    "Chromium on Linux ARM64".into(),
-                    "Two registered endpoints in a Stasis mixing bridge".into(),
-                    "ICE host candidates on an isolated network".into(),
-                ]),
-            },
+                browser_profile("webrtc_application", "Two registered endpoints in a Stasis mixing bridge"),
+                browser_profile("webrtc_registered_extensions", "Direct calls to extensions 101 and 102"),
             ]),
         })
         .into_response());
