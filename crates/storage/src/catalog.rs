@@ -147,32 +147,77 @@ impl CatalogReconciliation {
             transaction.commit()?;
             return Ok(false);
         }
-        let names = {
-            let mut query = store
-                .connection
-                .prepare("SELECT name FROM recordings WHERE name>?1 ORDER BY name LIMIT ?2")?;
+        self.check_rows(store, valid_audio)
+    }
+
+    fn check_rows(
+        &mut self,
+        store: &Store,
+        mut check_audio: impl FnMut(&std::path::Path, &str) -> Result<bool, StorageError>,
+    ) -> Result<bool, StorageError> {
+        let publications = {
+            let mut query = store.connection.prepare(
+                "SELECT name,generation FROM recordings WHERE name>?1 ORDER BY name LIMIT ?2",
+            )?;
             let rows = query
-                .query_map((&self.after, BATCH as u32), |row| row.get::<_, String>(0))?
+                .query_map((&self.after, BATCH as u32), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        for name in &names {
-            match valid_audio(&store.recordings, name) {
+        for (name, generation) in &publications {
+            match check_audio(&store.recordings, name) {
                 Ok(true) => {}
                 Ok(false) => {
-                    store.connection.execute("DELETE FROM recordings WHERE name=?1 AND NOT EXISTS (SELECT 1 FROM recording_operations WHERE name=?1)", [name])?;
+                    store.connection.execute(
+                        "DELETE FROM recordings WHERE name=?1 AND generation=?2
+                         AND NOT EXISTS (SELECT 1 FROM recording_operations WHERE name=?1)",
+                        (name, generation),
+                    )?;
                 }
                 Err(error) => {
                     self.failure.get_or_insert(error);
                 }
             }
         }
-        if let Some(last) = names.last() {
-            self.after.clone_from(last);
+        if let Some((name, _)) = publications.last() {
+            self.after.clone_from(name);
         }
-        if names.len() == BATCH {
+        if publications.len() == BATCH {
             return Ok(false);
         }
         self.failure.take().map_or(Ok(true), Err)
     }
+}
+
+#[test]
+fn a_missing_file_observed_before_publication_cannot_retire_the_new_generation(
+) -> Result<(), StorageError> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    let path = crate::Recorder::create(root.path(), "clip", 8000)?.finish()?;
+    let (_, original) = store.open_archive("clip")?;
+    std::fs::remove_file(path)?;
+    let mut scan = store.reconcile_catalog()?;
+    while scan.directory.is_some() {
+        scan.advance(&mut store)?;
+    }
+    let mut published = None;
+    assert!(scan.check_rows(&store, |directory, name| {
+        let valid = valid_audio(directory, name)?;
+        assert!(!valid);
+        crate::Recorder::create(root.path(), name, 8000)?.finish()?;
+        published = Some(store.open_archive(name)?.1);
+        Ok(valid)
+    })?);
+    let published = published.ok_or(StorageError::InvalidState)?;
+    assert_ne!(published, original);
+    assert_eq!(store.open_archive("clip")?.1, published);
+    assert!(matches!(
+        store.release_archive("clip", &original),
+        Err(StorageError::Precondition)
+    ));
+    store.release_archive("clip", &published)?;
+    Ok(())
 }
