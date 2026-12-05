@@ -111,7 +111,8 @@ The local rehearsal used OrbStack on macOS ARM64.
 The runner also executes the same blind and attended transfer fixtures with both servers.
 Each answering peer checks the dialed number in the Request-URI of the `INVITE` sent to a `PJSIP/number@endpoint` destination.
 The attended case changes both surviving signals after confirming retirement of the source dialogs.
-The surviving peers exchange `BYE` and `200 OK` before the fixture checks that each server has released all channels.
+The surviving peers exchange `BYE` and `200 OK` to end the transferred call.
+The caller then dials the original number again and both ends exchange fresh audio before hangup.
 The [transfer profile](blind-transfer.md) records received-audio requirements and remaining wire differences.
 
 The runner compares authenticated registration and removal on both servers with [the same SIPp scenario](../tests/interop/sipp/registration.xml).
@@ -122,8 +123,16 @@ The runner requires complete native SIPp call statistics before proceeding to th
 The paired browser campaign verifies received tones and completed recordings on both servers with [the same browser app](browser-calls.md).
 Broader signaling coverage remains unverified.
 The phone comparison registers both endpoints, calls each extension, and verifies received audio at both ends.
-Separate calls originate from the test trunk and dial out through the trunk.
-Each call sends a delayed Real-time Transport Protocol (RTP) packet after its successor, then changes the signal and checks both receivers before hangup.
+The incoming and outgoing tests load the [packaged test line configuration](server-distribution.md#try-an-incoming-test-line).
+Both use the Session Initiation Protocol over the User Datagram Protocol with digest authentication and G.711 μ-law audio.
+The gateway calls `5550101` to ring Alice and Bob, cancels one call at both desks, and calls again to reach each desk in turn.
+An answering desk puts the caller on hold and calls an unregistered Charlie at `103`.
+Rusterisk returns `603 Decline` and Asterisk returns `404 Not Found` for the consultation.
+After the desk resumes the original call, the gateway and the desk both receive changed audio samples.
+Calling `5550100` without a connected reception app reaches Charlie when Alice and Bob both report busy.
+Calling `901` from a desk sends `5551200` to the gateway.
+Each answered phone call sends a delayed Real-time Transport Protocol (RTP) packet after its successor, then changes the signal and checks both receivers before hangup.
+The Rusterisk tests also return two answers to the same incoming call, verify one surviving media peer, and restore a test number to its previous route during an active call.
 The management API reports the compared paths, codecs, transports, and conditions in `verified_call_paths`.
 The `call_verified` field describes the full scope of one API operation.
 
