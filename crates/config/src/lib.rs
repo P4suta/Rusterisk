@@ -422,15 +422,13 @@ impl Config {
         Self::load_using(directory, Dialplan::parse)
     }
 
-    pub fn load_for_migration(
-        directory: &Path,
-        report: &mut Vec<MigrationPoint>,
-    ) -> Result<Self, ConfigError> {
-        Self::load_using(directory, |source| {
+    pub fn load_for_migration(directory: &Path) -> (Result<Self, ConfigError>, MigrationReport) {
+        let mut report = MigrationReport::default();
+        let config = Self::load_using(directory, |source| {
             let mut first = None;
             let parsed =
                 Dialplan::parse_steps(source, |issue, context, extension, priority, name| {
-                    report.push(MigrationPoint {
+                    report.points.push(MigrationPoint {
                         line: issue.line,
                         context: context.into(),
                         extension: extension.into(),
@@ -445,8 +443,14 @@ impl Config {
                     first.get_or_insert(issue);
                     Ok(())
                 });
-            first.map_or(parsed, Err)
-        })
+            if let Some(error) = first {
+                report.partial_dialplan = parsed.ok();
+                Err(error)
+            } else {
+                parsed
+            }
+        });
+        (config, report)
     }
 
     fn load_using(
@@ -1203,6 +1207,12 @@ pub enum Application {
         priority: u16,
     },
     Hangup,
+}
+
+#[derive(Debug, Default)]
+pub struct MigrationReport {
+    pub points: Vec<MigrationPoint>,
+    pub partial_dialplan: Option<Dialplan>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -200,8 +200,37 @@ impl RouteTrace {
     }
 }
 
+pub fn explain_migration(
+    report: rusterisk_config::MigrationReport,
+    mut output: impl std::io::Write,
+) -> std::io::Result<()> {
+    for point in report.points {
+        writeln!(
+            output,
+            "extensions.conf:{}  {}/{},{}  port unsupported {} application or arguments",
+            point.line,
+            point.context.escape_debug(),
+            point.extension.escape_debug(),
+            point.priority,
+            point.application.escape_debug()
+        )?;
+    }
+    if let Some(plan) = report.partial_dialplan {
+        write_dialplan(plan, true, output)?;
+    }
+    Ok(())
+}
+
 pub fn explain_dialplan(
     plan: rusterisk_config::Dialplan,
+    output: impl std::io::Write,
+) -> std::io::Result<()> {
+    write_dialplan(plan, false, output)
+}
+
+fn write_dialplan(
+    plan: rusterisk_config::Dialplan,
+    partial: bool,
     mut output: impl std::io::Write,
 ) -> std::io::Result<()> {
     let routes = plan.compile();
@@ -237,6 +266,13 @@ pub fn explain_dialplan(
         }
         let trace =
             RouteTrace::from_priority(&routes, &start.context, &start.extension, start.priority);
+        if partial
+            && (matches!(trace.disposition, Disposition::Missing | Disposition::End)
+                || trace.steps.iter().any(|step| step.pattern.starts_with('_')))
+        {
+            writeln!(output, "route unresolved in partial dialplan")?;
+            continue;
+        }
         for step in &trace.steps {
             write!(
                 output,

@@ -155,19 +155,14 @@ fn execute(command: Command) -> Result<(), AppError> {
             data_directory,
         } => {
             let config = if explain {
-                let mut report = Vec::new();
-                let validated = Config::load_for_migration(&directory, &mut report);
-                for point in report {
-                    println!(
-                        "extensions.conf:{}  {}/{},{}  port unsupported {} application or arguments",
-                        point.line, point.context.escape_debug(), point.extension.escape_debug(),
-                        point.priority, point.application.escape_debug()
-                    );
-                }
+                let (validated, report) = Config::load_for_migration(&directory);
+                rusterisk_server::explain_migration(report, io::stdout().lock())
+                    .map_err(AppError::Runtime)?;
                 validated
             } else {
                 Config::load(&directory)
-            }.map_err(AppError::Config)?;
+            }
+            .map_err(AppError::Config)?;
             runtime()?
                 .block_on(Server::validate_with_data_directory(
                     &config,
