@@ -104,7 +104,8 @@ mise x -- cargo run --locked --target-dir target/xtask --package xtask -- distri
 ```
 
 To exercise a native archive with two phones, set `RUSTERISK_PACKAGED_ROOT` to its extracted directory.
-To exercise a database upgrade, point `RUSTERISK_BASELINE_SERVER` at a server with schema version 2 and `RUSTERISK_CANDIDATE_SERVER` at the extracted candidate executable.
+To check an upgrade and restore a stopped backup, set `RUSTERISK_BASELINE_SERVER` to the previous release executable and `RUSTERISK_CANDIDATE_SERVER` to the extracted candidate executable.
+The upgrade test accepts a baseline with schema version 2 or 3.
 The checks create temporary settings and data directories and use loopback ports.
 
 ```sh
