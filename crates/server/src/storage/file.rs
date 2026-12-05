@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
+const MAX_READERS: usize = 16;
+
 struct Lease {
     lifetime: Option<oneshot::Sender<()>>,
     port: StoragePort,
@@ -29,8 +31,13 @@ enum State {
     Failed,
 }
 
-pub struct RecordingFile {
+pub(super) struct FileMetadata {
     length: u64,
+    generation: Option<String>,
+}
+
+pub struct RecordingFile {
+    metadata: FileMetadata,
     chunks: mpsc::Receiver<RecordingChunk>,
     state: State,
     lease: Lease,
@@ -38,7 +45,11 @@ pub struct RecordingFile {
 
 impl RecordingFile {
     pub const fn length(&self) -> u64 {
-        self.length
+        self.metadata.length
+    }
+
+    pub fn generation(&self) -> Option<&str> {
+        self.metadata.generation.as_deref()
     }
 
     pub fn into_stream(
@@ -87,6 +98,18 @@ impl RecordingFile {
 
 impl StoragePort {
     pub async fn recording_file(&self, name: ChannelId) -> Result<RecordingFile, WorkerError> {
+        self.open_file(name, false).await
+    }
+
+    pub async fn archive_file(&self, name: ChannelId) -> Result<RecordingFile, WorkerError> {
+        self.open_file(name, true).await
+    }
+
+    async fn open_file(
+        &self,
+        name: ChannelId,
+        archive: bool,
+    ) -> Result<RecordingFile, WorkerError> {
         let (output, chunks) = mpsc::channel(3);
         let (lifetime, receiver) = oneshot::channel();
         let (completed, completion) = oneshot::channel();
@@ -97,14 +120,15 @@ impl StoragePort {
         };
         self.send_stored(StoredCommand::OpenFile {
             name,
+            archive,
             output,
             lifetime: receiver,
             completed,
             reply,
         })?;
-        let length = receive(response).await?;
+        let metadata = receive(response).await?;
         Ok(RecordingFile {
-            length,
+            metadata,
             chunks,
             state: State::Reading(completion),
             lease,
@@ -123,6 +147,7 @@ pub(super) struct FileSet {
     generation: u64,
     entries: BTreeMap<u64, Entry>,
     copies: CopySet,
+    listings: Vec<super::listing::Listing>,
 }
 
 impl FileSet {
@@ -131,6 +156,7 @@ impl FileSet {
             generation: 0,
             entries: BTreeMap::new(),
             copies: CopySet::new(),
+            listings: Vec::new(),
         }
     }
 
@@ -138,18 +164,24 @@ impl FileSet {
         &mut self,
         store: &Store,
         name: ChannelId,
+        archive: bool,
         output: mpsc::Sender<RecordingChunk>,
         lifetime: oneshot::Receiver<()>,
         completed: oneshot::Sender<Result<(), StorageError>>,
-    ) -> Result<u64, StorageError> {
-        if self.entries.len() >= 16 {
+    ) -> Result<FileMetadata, StorageError> {
+        if self.entries.len() + self.listings.len() >= MAX_READERS {
             return Err(StorageError::Capacity);
         }
         let generation = self
             .generation
             .checked_add(1)
             .ok_or(StorageError::Capacity)?;
-        let source = store.open_recording(name.as_str())?;
+        let (source, publication) = if archive {
+            let (reader, token) = store.open_archive(name.as_str())?;
+            (reader, Some(token))
+        } else {
+            (store.open_recording(name.as_str())?, None)
+        };
         let length = source.length();
         self.entries.insert(
             generation,
@@ -161,11 +193,15 @@ impl FileSet {
             },
         );
         self.generation = generation;
-        Ok(length)
+        Ok(FileMetadata {
+            length,
+            generation: publication,
+        })
     }
 
     pub fn pump(&mut self) {
         self.copies.pump();
+        self.listings.retain_mut(super::listing::Listing::advance);
         let mut finished = Vec::new();
         for (generation, entry) in &mut self.entries {
             let canceled = match entry.lifetime.try_recv() {
@@ -217,8 +253,21 @@ impl FileSet {
         self.copies.begin(store, source, destination, reply);
     }
 
-    pub fn is_copying(&self) -> bool {
-        !self.copies.is_empty()
+    pub fn list(
+        &mut self,
+        store: &Store,
+        output: super::listing::Output,
+    ) -> Result<(), StorageError> {
+        if self.entries.len() + self.listings.len() >= MAX_READERS {
+            return Err(StorageError::Capacity);
+        }
+        self.listings
+            .push(super::listing::Listing::open(store, output)?);
+        Ok(())
+    }
+
+    pub fn needs_turn(&self) -> bool {
+        !self.copies.is_empty() || self.listings.iter().any(super::listing::Listing::ready)
     }
 
     pub fn close(&mut self) {

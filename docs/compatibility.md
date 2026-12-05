@@ -10,18 +10,19 @@ Each entry names the signaling transport, media transport, codec, and tested con
 
 ## Upgrade clients and stored data
 
-Earlier runtime diagnostics reported only the control, signaling, and media counters.
-The `RuntimeActivity` model now requires `call_slots` in responses and Rust struct literals.
-Use a Rust client and server from the same release for runtime diagnostics and supply the measured counts when constructing the model.
+Use `Client::observe_runtime` to read runtime diagnostics across server releases.
+Its optional call slots and storage fields distinguish an unreported measurement from a measured zero.
+`Client::diagnose_runtime` retains its `RuntimeActivity` return type and requires the server to report call slots.
 
-A stopped control service previously returned HTTP 503 with the message `Resource capacity exceeded`.
+Older servers returned HTTP 503 on shutdown with the message `Resource capacity exceeded`.
 The server now returns `Service stopped` for shutdown and `Resource capacity exceeded` for saturation.
 Discovery lists the capacity message for HTTP 503.
 Handle both messages, wait for capacity after saturation, and reconnect after the service restarts.
 
-Opening a schema version 2 database upgrades it to version 3 for the recording journal.
-An older server that supports version 2 rejects the upgraded database with `UnknownSchema`.
-To roll back, restore the configuration and data directories from the backup taken while the older server was stopped.
+Opening a database at version 1, 2, or 3 upgrades it to version 4.
+The upgrade imports outstanding recording stages and preserves completed `.wav` files.
+A server that encounters an unknown schema returns `UnknownSchema`.
+To roll back, restore both directories from the backup you took after stopping the previous server.
 
 ## Control interface
 

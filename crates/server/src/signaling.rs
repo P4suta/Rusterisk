@@ -710,6 +710,7 @@ impl Signaling {
                                 | ControlError::ServiceClosed
                                 | ControlError::Configuration(_)
                                 | ControlError::Encoding(_)
+                                | ControlError::PreconditionRequired
                                 | ControlError::Adapter(_) => RejectReason::Rejected,
                             };
                             let rejected = self.listeners[listener]

@@ -1,5 +1,5 @@
 use super::{Controller, Credentials, Request, Runner};
-use crate::storage::{RecordingFile, StoragePort, WorkerError};
+use crate::storage::{RecordingFile, RecordingList, StoragePort, WorkerError};
 use crate::{ControlError, Outcome};
 use rusterisk_api::ChannelId;
 use rusterisk_storage::StorageError;
@@ -7,6 +7,16 @@ use tokio::sync::oneshot;
 
 pub(crate) enum Operation {
     List,
+    History {
+        limit: u16,
+        cursor: Option<String>,
+    },
+    Storage,
+    Archive(ChannelId),
+    Release {
+        name: ChannelId,
+        generation: Option<String>,
+    },
     Get(ChannelId),
     File(ChannelId),
     Copy {
@@ -19,22 +29,35 @@ pub(crate) enum Operation {
 pub(crate) enum Response {
     Json(Outcome),
     File(RecordingFile),
+    List(RecordingList),
 }
 
 impl Operation {
     fn read_only(&self) -> bool {
         match self {
-            Self::List | Self::Get(_) | Self::File(_) => true,
-            Self::Delete(_) | Self::Copy { .. } => false,
+            Self::List
+            | Self::History { .. }
+            | Self::Storage
+            | Self::Archive(_)
+            | Self::Get(_)
+            | Self::File(_) => true,
+            Self::Delete(_) | Self::Release { .. } | Self::Copy { .. } => false,
         }
     }
 }
 
-fn failure(error: WorkerError) -> ControlError {
-    if matches!(&error, WorkerError::Closed | WorkerError::Thread) {
+pub(crate) fn failure(error: WorkerError) -> ControlError {
+    if matches!(&error, WorkerError::Storage(StorageError::Io(cause)) if cause.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        ControlError::Forbidden
+    } else if matches!(&error, WorkerError::Closed | WorkerError::Thread) {
         ControlError::ServiceClosed
     } else if matches!(&error, WorkerError::Storage(StorageError::NotFound)) {
         ControlError::NotFound("Recording not found")
+    } else if matches!(&error, WorkerError::Storage(StorageError::Precondition)) {
+        ControlError::InvalidState("Recording publication has changed")
+    } else if matches!(&error, WorkerError::Storage(StorageError::InvalidCursor)) {
+        ControlError::Invalid("Invalid call history page")
     } else if matches!(&error, WorkerError::Storage(StorageError::Exists)) {
         ControlError::Conflict("A recording with the same name already exists on the system")
     } else if matches!(
@@ -53,24 +76,53 @@ fn failure(error: WorkerError) -> ControlError {
 }
 
 async fn execute(storage: StoragePort, operation: Operation) -> Result<Response, ControlError> {
-    match operation {
-        Operation::Copy { source, destination } => Outcome::json(storage.copy_recording(source, destination).await.map_err(failure)?).map(Response::Json),
-        Operation::List => Outcome::json(storage.recordings().await.map_err(failure)?)
-            .map(Response::Json),
-        Operation::Get(name) => Outcome::json(storage.recording(name).await.map_err(failure)?)
-            .map(Response::Json),
-        Operation::File(name) => storage.recording_file(name).await.map(Response::File).map_err(|error| {
-            if matches!(&error, WorkerError::Storage(StorageError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied) {
-                ControlError::Forbidden
-            } else {
-                failure(error)
-            }
-        }),
+    let outcome = match operation {
+        Operation::List => {
+            return storage
+                .recording_list()
+                .await
+                .map(Response::List)
+                .map_err(failure)
+        }
+        Operation::File(name) => {
+            return storage
+                .recording_file(name)
+                .await
+                .map(Response::File)
+                .map_err(failure)
+        }
+        Operation::Archive(name) => {
+            return storage
+                .archive_file(name)
+                .await
+                .map(Response::File)
+                .map_err(failure)
+        }
+        Operation::Copy {
+            source,
+            destination,
+        } => Outcome::json(
+            storage
+                .copy_recording(source, destination)
+                .await
+                .map_err(failure)?,
+        )?,
+        Operation::History { limit, cursor } => {
+            Outcome::json(storage.history_page(limit, cursor).await.map_err(failure)?)?
+        }
+        Operation::Storage => Outcome::json(storage.storage_observation().await.map_err(failure)?)?,
+        Operation::Release { name, generation } => {
+            let tag = generation.ok_or(ControlError::PreconditionRequired)?;
+            storage.release_archive(name, tag).await.map_err(failure)?;
+            Outcome::empty()
+        }
+        Operation::Get(name) => Outcome::json(storage.recording(name).await.map_err(failure)?)?,
         Operation::Delete(name) => {
             storage.delete_recording(name).await.map_err(failure)?;
-            Ok(Response::Json(Outcome::empty()))
+            Outcome::empty()
         }
-    }
+    };
+    Ok(Response::Json(outcome))
 }
 
 async fn reply_query<F: std::future::Future<Output = Result<Response, ControlError>>>(

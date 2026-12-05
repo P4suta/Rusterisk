@@ -21,13 +21,25 @@ pub(super) enum StoredCommand {
     },
     OpenFile {
         name: ChannelId,
+        archive: bool,
         output: mpsc::Sender<RecordingChunk>,
         lifetime: oneshot::Receiver<()>,
         completed: oneshot::Sender<Result<(), StorageError>>,
-        reply: oneshot::Sender<Result<u64, StorageError>>,
+        reply: oneshot::Sender<Result<super::file::FileMetadata, StorageError>>,
     },
     List {
-        reply: oneshot::Sender<Result<Vec<StoredRecording>, StorageError>>,
+        output: super::listing::Output,
+        reply: oneshot::Sender<Result<(), StorageError>>,
+    },
+    HistoryPage {
+        limit: u16,
+        cursor: Option<String>,
+        reply: oneshot::Sender<Result<rusterisk_api::history::CallHistoryPage, StorageError>>,
+    },
+    Release {
+        name: ChannelId,
+        generation: String,
+        reply: oneshot::Sender<Result<(), StorageError>>,
     },
     Get {
         name: ChannelId,
@@ -110,18 +122,40 @@ pub(super) fn execute(
         } => files.copy(store, source, destination, reply),
         StoredCommand::OpenFile {
             name,
+            archive,
             output,
             lifetime,
             completed,
             reply,
         } => {
             if !reply.is_closed() {
-                respond(reply, files.begin(store, name, output, lifetime, completed));
+                respond(
+                    reply,
+                    files.begin(store, name, archive, output, lifetime, completed),
+                );
             }
         }
-        StoredCommand::List { reply } => {
+        StoredCommand::HistoryPage {
+            limit,
+            cursor,
+            reply,
+        } => {
             if !reply.is_closed() {
-                respond(reply, store.recordings());
+                respond(reply, store.history_page(limit, cursor.as_deref()));
+            }
+        }
+        StoredCommand::Release {
+            name,
+            generation,
+            reply,
+        } => {
+            if !reply.is_closed() {
+                respond(reply, store.release_archive(name.as_str(), &generation));
+            }
+        }
+        StoredCommand::List { output, reply } => {
+            if !reply.is_closed() {
+                respond(reply, files.list(store, output));
             }
         }
         StoredCommand::Get { name, reply } => {
