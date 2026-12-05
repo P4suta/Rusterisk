@@ -46,21 +46,25 @@ fn sync_directory(path: &Path) -> io::Result<()> {
     options.open(path)?.sync_all()
 }
 
-fn make_directory(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
-        return Ok(());
-    }
+fn make_directory(path: &Path, sync: &mut impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    make_directory(parent)?;
+    if path.is_dir() {
+        return if path.parent().is_some() {
+            sync(parent)
+        } else {
+            Ok(())
+        };
+    }
+    make_directory(parent, sync)?;
     match fs::create_dir(path) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
         Err(e) => return Err(e),
     }
-    sync_directory(parent)
+    sync(parent)
 }
 
 fn hex_digest(hash: Sha256) -> String {
@@ -130,7 +134,7 @@ pub fn archive(options: &RemoteOptions, name: &str, output: &Path) -> Result<Pat
     }
     let (runtime, remote) = session(options)?;
     let directory = output.join(name);
-    make_directory(&directory).map_err(Error::Archive)?;
+    make_directory(&directory, &mut sync_directory).map_err(Error::Archive)?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -250,4 +254,23 @@ async fn download(
     file.persist_noclobber(audio)
         .map_err(|e| Error::Archive(e.error))?;
     Ok(record)
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn retry_syncs_the_parent_even_when_the_previous_attempt_created_the_directory(
+    ) -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("recording");
+        fs::create_dir(&path)?;
+        let result = make_directory(&path, &mut |parent| {
+            assert_eq!(parent, root.path());
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::StorageFull));
+        Ok(())
+    }
 }
