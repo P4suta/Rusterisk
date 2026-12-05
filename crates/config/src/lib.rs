@@ -425,8 +425,23 @@ impl Config {
         }
         fn read(directory: &Path, file: &str, missing: Missing) -> Result<String, ConfigError> {
             use std::io::Read;
-            let input = match std::fs::File::open(directory.join(file)) {
-                Ok(input) => input,
+            let path = directory.join(file);
+            let error = |issue: std::io::Error| ConfigError::at(file, 0, issue.to_string());
+            let regular = |metadata: std::fs::Metadata| {
+                if !metadata.is_file() {
+                    Err(ConfigError::at(
+                        file,
+                        0,
+                        "configuration input must be a regular file",
+                    ))
+                } else if metadata.len() > MAX_FILE as u64 {
+                    Err(ConfigError::at(file, 0, "file exceeds 1 MiB"))
+                } else {
+                    Ok(())
+                }
+            };
+            match std::fs::metadata(&path) {
+                Ok(metadata) => regular(metadata)?,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound
                         && matches!(missing, Missing::Empty) =>
@@ -434,18 +449,24 @@ impl Config {
                     return Ok(String::new());
                 }
                 Err(error) => return Err(ConfigError::at(file, 0, error.to_string())),
-            };
+            }
+            let mut options = std::fs::File::options();
+            options.read(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+            let input = options.open(path).map_err(error)?;
+            regular(input.metadata().map_err(error)?)?;
             let mut source = String::new();
             input
                 .take(MAX_FILE as u64 + 1)
                 .read_to_string(&mut source)
-                .map_err(|error| ConfigError::at(file, 0, error.to_string()))?;
+                .map_err(error)?;
             if source.len() > MAX_FILE {
                 return Err(ConfigError::at(file, 0, "file exceeds 1 MiB"));
             }
             Ok(source)
         }
-        Self::parse(
+        let config = Self::parse(
             &read(directory, "http.conf", Missing::Reject)?,
             &read(directory, "ari.conf", Missing::Reject)?,
             &read(directory, "pjsip.conf", Missing::Reject)?,
@@ -460,7 +481,9 @@ impl Config {
             directory,
             "musiconhold.conf",
             Missing::Empty,
-        )?)
+        )?)?;
+        config.validate_runtime()?;
+        Ok(config)
     }
 
     pub fn parse(

@@ -136,32 +136,6 @@ fn failure(error: impl std::fmt::Display) -> ControlError {
     ControlError::Adapter(error.to_string())
 }
 
-pub(crate) fn load_startup_configuration(directory: &Path) -> Result<Config, ConfigError> {
-    for (file, optional) in [
-        ("http.conf", false),
-        ("ari.conf", false),
-        ("pjsip.conf", false),
-        ("rtp.conf", false),
-        ("extensions.conf", false),
-        ("chan_websocket.conf", true),
-        ("websocket_client.conf", true),
-        ("musiconhold.conf", true),
-    ] {
-        let error = |reason: String| ConfigError {
-            file: file.into(),
-            line: 0,
-            reason,
-        };
-        match std::fs::metadata(directory.join(file)) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err(error("configuration input must be a regular file".into())),
-            Err(issue) if optional && issue.kind() == std::io::ErrorKind::NotFound => {}
-            Err(issue) => return Err(error(issue.to_string())),
-        }
-    }
-    Config::load(directory)
-}
-
 fn combine(
     primary: Result<(), ControlError>,
     cleanup: Result<(), ControlError>,
@@ -487,7 +461,7 @@ impl Runner {
             None => return respond(request.reply, Err(ControlError::Unsupported)),
         };
         self.reload
-            .begin_loading(directory, request.reply, load_startup_configuration);
+            .begin_loading(directory, request.reply, Config::load);
     }
 
     fn check_replacement(

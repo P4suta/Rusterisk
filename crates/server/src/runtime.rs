@@ -112,12 +112,8 @@ impl Server {
         data_directory: PathBuf,
     ) -> impl std::future::Future<Output = Result<Self, ControlError>> {
         let startup = (|| {
-            let config = crate::runner::load_startup_configuration(&directory)
-                .map_err(ControlError::Configuration)?;
+            let config = Config::load(&directory).map_err(ControlError::Configuration)?;
             let directory = std::fs::canonicalize(directory).map_err(failure)?;
-            config
-                .validate_runtime()
-                .map_err(ControlError::Configuration)?;
             Ok(StartupConfiguration {
                 config,
                 directory: Some(directory),
