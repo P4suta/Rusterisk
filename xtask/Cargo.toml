@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rusterisk-config = { path = "../crates/config", version = "=0.2.0" }
+rusterisk-config = { path = "../crates/config", version = "=0.3.0" }
 tempfile = "3.27"
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 syn.workspace = true
@@ -25,7 +25,7 @@ flate2 = { version = "=1.1.11", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-rusterisk-test-support = { version = "0.2.0", path = "../crates/test-support" }
+rusterisk-test-support = { version = "0.3.0", path = "../crates/test-support" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.6", default-features = false, features = [
@@ -39,7 +39,7 @@ signal-hook = { version = "=0.4.6", default-features = false }
 windows-sys = { version = "=0.61.2", default-features = false, features = [
   "Win32_Storage_FileSystem",
 ] }
-rusterisk-windows-job-accounting = { path = "../crates/windows-job-accounting", version = "=0.2.0" }
+rusterisk-windows-job-accounting = { path = "../crates/windows-job-accounting", version = "=0.3.0" }
 tokio = { version = "=1.54.1", default-features = false, features = ["signal"] }
 win32console = "=0.1.5"
 winconsole = { version = "=0.11.1", default-features = false }
