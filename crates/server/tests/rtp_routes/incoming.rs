@@ -1,8 +1,8 @@
-use super::{destination, failure};
+use super::{destination, failure, remote_target::RemoteTarget};
 use rsipstack::sip::{
     headers::{
         auth::{Algorithm, AuthQop},
-        typed::{Contact, WwwAuthenticate},
+        typed::WwwAuthenticate,
     },
     services::DigestGenerator,
     HeadersExt, Method, Response, SipMessage, Uri,
@@ -34,23 +34,23 @@ async fn ack(
     sequence: u32,
 ) -> Result<(), ControlError> {
     let peer = signal.local_addr().map_err(failure)?;
-    let (uri, branch) = if response.status_code.code() < 300 {
+    let (uri, destination, branch) = if response.status_code.code() < 300 {
+        let remote = RemoteTarget::received(response).map_err(failure)?;
         (
-            Contact::parse(response.contact_header().map_err(failure)?.value())
-                .map_err(failure)?
-                .uri
-                .to_string(),
+            remote.uri.to_string(),
+            remote.address,
             format!("z9hG4bK-rtp-ack-{sequence}"),
         )
     } else {
         (
             "sip:100@localhost".into(),
+            target,
             format!("z9hG4bK-rtp-{sequence}"),
         )
     };
     let bytes = format!("ACK {uri} SIP/2.0\r\nVia: SIP/2.0/UDP {peer};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: rtp-incoming\r\nCSeq: {sequence} ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", response.from_header().map_err(failure)?.value(), response.to_header().map_err(failure)?.value());
     signal
-        .send_to(bytes.as_bytes(), target)
+        .send_to(bytes.as_bytes(), destination)
         .await
         .map_err(failure)?;
     Ok(())

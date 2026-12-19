@@ -27,6 +27,8 @@ use tokio::{
 mod direction;
 #[path = "webrtc_sip/incoming.rs"]
 mod incoming;
+#[path = "sip_call/remote_target.rs"]
+mod remote_target;
 
 enum CallOrigin {
     Device,

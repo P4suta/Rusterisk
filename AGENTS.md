@@ -50,6 +50,7 @@ Preserve a call's starting settings and require restart for listener changes.
 Recover interrupted recordings and mark pre-restart calls interrupted.
 
 Pass each local address to the signaling crate as `ReachableAddress`, which the source policy enforces.
+Make each test phone answer at the address that it received from the server.
 Read the relevant primary specifications before changing protocol or interface behavior.
 Use concise architecture decisions for consequential choices and keep unresolved decisions proposed.
 Use the shared prose and architecture gates for authored documents.

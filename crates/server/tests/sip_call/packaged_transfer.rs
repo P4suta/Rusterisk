@@ -7,7 +7,7 @@ use rusterisk_server::ControlError;
 use std::net::{Ipv4Addr, SocketAddr};
 use tokio::sync::mpsc;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransferTrial {
     Direct,
     Attended,

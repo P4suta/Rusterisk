@@ -1,12 +1,12 @@
 use super::super::{
     answer_dialog_at, exchange, final_response, invite_at, survivor_shutdown, transfer_peer::Peer,
-    AudioPeer, BranchNamespace,
+    AudioPeer, BranchNamespace, RemoteTarget,
 };
 use super::{
     combine, failure,
     signals::{acknowledge, ReferEvent, RequestRoute, TransferSignals},
 };
-use rsipstack::sip::{headers::untyped::ToTypedHeader, HeadersExt, SipMessage};
+use rsipstack::sip::{HeadersExt, SipMessage};
 use rusterisk_config::Codec;
 use rusterisk_media::{AudioFormat, RtpSender};
 use rusterisk_server::ControlError;
@@ -76,17 +76,12 @@ pub(super) async fn run(
     .map_err(failure)?
     .remote;
     media_ports.try_send(alice_target).map_err(failure)?;
-    let remote = answered
-        .contact_header()
-        .map_err(failure)?
-        .typed()
-        .map_err(failure)?
-        .uri;
+    let remote = RemoteTarget::received(&answered).map_err(failure)?;
     let branch = BranchNamespace::random()?.branch(0);
-    let ack = format!("ACK {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", alice.contact()?, answered.from_header().map_err(failure)?.value(), answered.to_header().map_err(failure)?.value(), answered.call_id_header().map_err(failure)?.value());
+    let ack = format!("ACK {} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", remote.uri, alice.contact()?, answered.from_header().map_err(failure)?.value(), answered.to_header().map_err(failure)?.value(), answered.call_id_header().map_err(failure)?.value());
     alice
         .signal
-        .send_to(ack.as_bytes(), target)
+        .send_to(ack.as_bytes(), remote.address)
         .await
         .map_err(failure)?;
     acknowledge(&bob.signal, &bob_ack).await?;
@@ -106,10 +101,10 @@ pub(super) async fn run(
         .await
         .map_err(|error| failure(format!("initial received audio: {error}")))?;
     let branch = BranchNamespace::random()?.branch(0);
-    let refer = format!("REFER {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 3 REFER\r\nContact: <sip:phone@{}>\r\nRefer-To: <sip:200@{target}>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", alice.contact()?, answered.from_header().map_err(failure)?.value(), answered.to_header().map_err(failure)?.value(), answered.call_id_header().map_err(failure)?.value(), alice.contact()?);
+    let refer = format!("REFER {} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 3 REFER\r\nContact: <sip:phone@{}>\r\nRefer-To: <sip:200@{target}>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", remote.uri, alice.contact()?, answered.from_header().map_err(failure)?.value(), answered.to_header().map_err(failure)?.value(), answered.call_id_header().map_err(failure)?.value(), alice.contact()?);
     alice
         .signal
-        .send_to(refer.as_bytes(), target)
+        .send_to(refer.as_bytes(), remote.address)
         .await
         .map_err(failure)?;
     let mut observed = TransferSignals::new(&answered, requests)?;

@@ -58,7 +58,7 @@ impl Phones {
         let answer = final_response(&self.gateway.signal).await?;
         assert_eq!(answer.status_code.code(), 200);
         assert_eq!(answer.call_id_header().map_err(failure)?.value(), id);
-        dialog_request(&self.gateway, target, &answer, Method::Ack, 2).await?;
+        dialog_request(&self.gateway, &answer, Method::Ack, 2).await?;
         tokio::try_join!(
             acknowledge(&self.alice.signal, &alice_ack),
             acknowledge(&self.bob.signal, &bob_ack)
@@ -86,7 +86,7 @@ impl Phones {
             sample: -7000,
         };
         exchange(&mut caller, &mut desk, (-7000, 4000)).await?;
-        let branch = dialog_request(&self.gateway, target, &answer, Method::Bye, 3).await?;
+        let branch = dialog_request(&self.gateway, &answer, Method::Bye, 3).await?;
         let (ended, ()) = tokio::try_join!(
             bye_response(&self.gateway.signal, &id, 3, &branch),
             finish_bye(&winner.signal)

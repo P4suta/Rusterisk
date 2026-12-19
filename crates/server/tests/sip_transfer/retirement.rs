@@ -26,11 +26,11 @@ fn notification(signals: &TransferSignals, via: &str, sequence: u32, completed: 
         ("active;expires=60", "100 Trying")
     };
     let body = format!("SIP/2.0 {status}\r\n");
-    format!("NOTIFY {} SIP/2.0\r\nVia: {via}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {sequence} NOTIFY\r\nEvent: refer\r\nSubscription-State: {state}\r\nContent-Type: message/sipfrag\r\nContent-Length: {}\r\n\r\n{body}", signals.remote, signals.from, signals.to, signals.call_id, body.len())
+    format!("NOTIFY {} SIP/2.0\r\nVia: {via}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {sequence} NOTIFY\r\nEvent: refer\r\nSubscription-State: {state}\r\nContent-Type: message/sipfrag\r\nContent-Length: {}\r\n\r\n{body}", signals.remote.uri, signals.from, signals.to, signals.call_id, body.len())
 }
 
 fn remote_bye(signals: &TransferSignals, via: &str) -> String {
-    format!("BYE {} SIP/2.0\r\nVia: {via}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 9 BYE\r\nContent-Length: 0\r\n\r\n", signals.remote, signals.from, signals.to, signals.call_id)
+    format!("BYE {} SIP/2.0\r\nVia: {via}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 9 BYE\r\nContent-Length: 0\r\n\r\n", signals.remote.uri, signals.from, signals.to, signals.call_id)
 }
 
 async fn acknowledgement(server: &UdpSocket, expected_cseq: &str) -> Result<(), ControlError> {
@@ -63,7 +63,7 @@ async fn retire(reply: Reply) -> Result<Retirement, ControlError> {
     let local = client.local_addr().map_err(failure)?;
     let target = server.local_addr().map_err(failure)?;
     let result = Wait::Ready.bounded(async {
-        let mut signals = TransferSignals::new(&answer()?, RequestRoute::Direct(target))?;
+        let mut signals = TransferSignals::new(&answer(target)?, RequestRoute::Direct(target))?;
         let via = format!("SIP/2.0/UDP {target};branch=z9hG4bK-retirement-notice");
         for (sequence, completed) in [(1, false), (2, true)] {
             let notice = notification(&signals, &via, sequence, completed);

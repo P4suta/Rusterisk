@@ -3,7 +3,7 @@ use crate::{failure, released_addresses::rebind, transfer_lifetime::combine};
 use rsipstack::sip::{HeadersExt, Response, SipMessage};
 use rusterisk_server::ControlError;
 use rusterisk_test_support::Wait;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use tokio::net::UdpSocket;
 
 #[derive(Clone, Copy)]
@@ -13,9 +13,9 @@ enum Notice {
     Bye,
 }
 
-pub(super) fn answer() -> Result<Response, ControlError> {
-    let wire = "SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK-invite\r\nFrom: <sip:private-caller@localhost>;tag=private-remote\r\nTo: <sip:private-target@localhost>;tag=private-local\r\nCall-ID: private-dialog\r\nCSeq: 2 INVITE\r\nContact: <sip:private-contact@127.0.0.1:5060>\r\nContent-Length: 0\r\n\r\n";
-    match SipMessage::try_from(wire).map_err(failure)? {
+pub(super) fn answer(server: SocketAddr) -> Result<Response, ControlError> {
+    let wire = format!("SIP/2.0 200 OK\r\nVia: SIP/2.0/UDP 127.0.0.1:5061;branch=z9hG4bK-invite\r\nFrom: <sip:private-caller@localhost>;tag=private-remote\r\nTo: <sip:private-target@localhost>;tag=private-local\r\nCall-ID: private-dialog\r\nCSeq: 2 INVITE\r\nContact: <sip:private-contact@{server}>\r\nContent-Length: 0\r\n\r\n");
+    match SipMessage::try_from(wire.as_str()).map_err(failure)? {
         SipMessage::Response(response) => Ok(response),
         SipMessage::Request(_) => Err(ControlError::Invalid("Expected fixture response")),
     }
@@ -31,7 +31,7 @@ async fn observed(notices: &[Notice]) -> Result<Observation, ControlError> {
     let local = client.local_addr().map_err(failure)?;
     let target = server.local_addr().map_err(failure)?;
     let result = Wait::Ready.bounded(async {
-        let answer = answer()?;
+        let answer = answer(target)?;
         let mut signals = TransferSignals::new(&answer, RequestRoute::Direct(target))?;
         assert_eq!(signals.observed(), Observation {
             refer_response: None,

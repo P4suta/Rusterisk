@@ -29,7 +29,7 @@ mod packaged_transfer;
 pub(super) use office::recovery::Recovery;
 pub(super) use packaged_transfer::TransferTrial;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CallPath {
     RegisteredExtensions,
     IncomingTrunk,

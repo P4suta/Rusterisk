@@ -132,6 +132,9 @@ async fn direction_updates_replace_the_actual_ack_branch_for_each_transaction(
     let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(failure)?;
+    let moved = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(failure)?;
     let audio = SocketPair::bind(Ipv4Addr::UNSPECIFIED.into(), 0, 0).map_err(failure)?;
     let local = client.local_addr().map_err(failure)?;
     let target = server.local_addr().map_err(failure)?;
@@ -139,30 +142,33 @@ async fn direction_updates_replace_the_actual_ack_branch_for_each_transaction(
     let addresses = [
         local,
         target,
+        moved.local_addr().map_err(failure)?,
         audio.local_addr().map_err(failure)?,
         audio.control_addr().map_err(failure)?,
     ];
     let original_branch = "z9hG4bK-0123456789abcdef0123456789abcdef-00000000";
-    let ack = format!("ACK sip:fixture@{target} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={original_branch};rport\r\nFrom: <sip:bob@localhost>;tag=bob\r\nTo: <sip:fixture@localhost>;tag=fixture\r\nCall-ID: direction-update\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n");
+    let mut ack = format!("ACK sip:fixture@{target} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={original_branch};rport\r\nFrom: <sip:bob@localhost>;tag=bob\r\nTo: <sip:fixture@localhost>;tag=fixture\r\nCall-ID: direction-update\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n");
     let result = Wait::Ready.bounded(async {
         let incoming = async {
             let mut packets = Vec::with_capacity(4);
-            for _ in 0..2 {
-                let invite = request(&server).await?;
+            // Each answer moves the dialog, so every later request uses the new Contact.
+            for (current, next) in [(&server, &moved), (&moved, &server)] {
+                let invite = request(current).await?;
+                let contact = next.local_addr().map_err(failure)?;
                 let offer = rusterisk_sip::Session::parse(std::str::from_utf8(&invite.body).map_err(failure)?, &[rusterisk_config::Codec::Pcmu]).map_err(failure)?;
                 assert_eq!(offer.remote, advertised);
-                let response = format!("SIP/2.0 200 OK\r\nVia: {}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {}\r\nContent-Length: 0\r\n\r\n", invite.top_via_header().map_err(failure)?.value(), invite.from_header().map_err(failure)?.value(), invite.to_header().map_err(failure)?.value(), invite.call_id_header().map_err(failure)?.value(), invite.cseq_header().map_err(failure)?.value());
+                let response = format!("SIP/2.0 200 OK\r\nVia: {}\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {}\r\nContact: <sip:fixture@{contact}>\r\nContent-Length: 0\r\n\r\n", invite.top_via_header().map_err(failure)?.value(), invite.from_header().map_err(failure)?.value(), invite.to_header().map_err(failure)?.value(), invite.call_id_header().map_err(failure)?.value(), invite.cseq_header().map_err(failure)?.value());
                 let trying = response.replacen("200 OK", "100 Trying", 1);
-                server.send_to(trying.as_bytes(), local).await.map_err(failure)?;
-                server.send_to(response.as_bytes(), local).await.map_err(failure)?;
+                current.send_to(trying.as_bytes(), local).await.map_err(failure)?;
+                current.send_to(response.as_bytes(), local).await.map_err(failure)?;
                 packets.push(invite);
-                packets.push(request(&server).await?);
+                packets.push(request(next).await?);
             }
             Ok::<_, ControlError>(packets)
         };
         let outgoing = async {
             for (sequence, version, direction) in [(1, 2, "sendonly"), (2, 3, "sendrecv")] {
-                update_direction(&client, target, &ack, advertised, sequence, version, direction).await?;
+                update_direction(&client, &mut ack, advertised, sequence, version, direction).await?;
             }
             Ok::<_, ControlError>(())
         };
@@ -171,6 +177,7 @@ async fn direction_updates_replace_the_actual_ack_branch_for_each_transaction(
     }).await.map_err(failure).and_then(|result| result);
     drop(client);
     drop(server);
+    drop(moved);
     drop(audio);
     let packets = combine(result, rebind(addresses).await)?;
     let mut branches = BTreeSet::new();

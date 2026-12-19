@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 #[path = "phone_media.rs"]
 mod media;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppTrial {
     Offline,
     Late,

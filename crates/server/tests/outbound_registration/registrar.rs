@@ -12,7 +12,7 @@ struct RegistrationPacket {
     peer: SocketAddr,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
     Origin,
     Proxy,

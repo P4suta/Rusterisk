@@ -1,26 +1,18 @@
 use super::{
     answer_dialog_at, failure, final_response, finish_bye, invite_at,
+    loopback_extensions::dialog_request,
     transfer_lifetime::{combine, finish},
     transfer_peer::{phones, Peer},
     transfer_signals::acknowledge,
-    BranchNamespace,
+    RemoteTarget,
 };
-use rsipstack::sip::{
-    headers::untyped::ToTypedHeader, HeadersExt, Method, Request, Response, SipMessage, Uri,
-};
+use rsipstack::sip::{headers::untyped::ToTypedHeader, HeadersExt, Method, Request, SipMessage};
 use rusterisk_server::{media::MediaHub, signaling::Signaling, ControlError, Controller};
 use rusterisk_test_support::Wait;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-// A host can route `0.0.0.0` to itself, so delivery alone would accept a wildcard address.
-fn reachable(contact: &Uri, server: SocketAddr) -> Result<SocketAddr, ControlError> {
-    let advertised = contact
-        .host_with_port
-        .to_string()
-        .parse::<SocketAddr>()
-        .map_err(failure)?;
-    assert_eq!(advertised, server, "advertised Contact");
-    Ok(advertised)
+fn advertised(message: &impl HeadersExt) -> Result<SocketAddr, ControlError> {
+    Ok(RemoteTarget::received(message).map_err(failure)?.address)
 }
 
 async fn invitation(peer: &Peer) -> Result<Request, ControlError> {
@@ -38,43 +30,10 @@ async fn invitation(peer: &Peer) -> Result<Request, ControlError> {
     }
 }
 
-async fn request(
-    caller: &Peer,
-    answer: &Response,
-    server: SocketAddr,
-    (sequence, method): (u32, Method),
-) -> Result<(), ControlError> {
-    let remote = answer
-        .contact_header()
-        .map_err(failure)?
-        .typed()
-        .map_err(failure)?
-        .uri;
-    let target = reachable(&remote, server)?;
-    let branch = BranchNamespace::random()?.branch(sequence);
-    let packet = format!("{method} {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: {sequence} {method}\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n",
-        caller.contact()?,
-        answer.from_header().map_err(failure)?.value(),
-        answer.to_header().map_err(failure)?.value(),
-        answer.call_id_header().map_err(failure)?.value());
-    caller
-        .signal
-        .send_to(packet.as_bytes(), target)
-        .await
-        .map_err(failure)?;
-    Ok(())
-}
-
 async fn exercise([alice, bob]: [Peer; 2], server: SocketAddr) -> Result<(), ControlError> {
     invite_at(&alice.signal, server, alice.contact()?, alice.media()?).await?;
     let invite = invitation(&bob).await?;
-    let contact = invite
-        .contact_header()
-        .map_err(failure)?
-        .typed()
-        .map_err(failure)?
-        .uri;
-    reachable(&contact, server)?;
+    assert_eq!(advertised(&invite)?, server);
     let via = invite
         .top_via_header()
         .map_err(failure)?
@@ -95,9 +54,10 @@ async fn exercise([alice, bob]: [Peer; 2], server: SocketAddr) -> Result<(), Con
         answer_dialog_at(&bob.signal, bob.contact()?, bob.media()?, Some("100")).await?;
     let answer = final_response(&alice.signal).await?;
     assert_eq!(answer.status_code.code(), 200);
+    assert_eq!(advertised(&answer)?, server);
     acknowledge(&bob.signal, &ack).await?;
-    request(&alice, &answer, server, (2, Method::Ack)).await?;
-    request(&alice, &answer, server, (3, Method::Bye)).await?;
+    dialog_request(&alice, &answer, Method::Ack, 2).await?;
+    dialog_request(&alice, &answer, Method::Bye, 3).await?;
     finish_bye(&bob.signal).await
 }
 

@@ -5,7 +5,7 @@ use super::{
     transfer_lifetime::{combine, finish},
     transfer_peer::Peer,
     transfer_signals::{acknowledge, RequestRoute, TransferSignals},
-    AudioPeer, BranchNamespace, Invitation,
+    AudioPeer, BranchNamespace, Invitation, RemoteTarget,
 };
 use rsipstack::sip::{headers::untyped::ToTypedHeader, HeadersExt, Request, Response};
 use rusterisk_config::Codec;
@@ -70,17 +70,12 @@ async fn connect(
     .map_err(failure)?
     .remote;
     media_ports.try_send(caller_media).map_err(failure)?;
-    let remote = answer
-        .contact_header()
-        .map_err(failure)?
-        .typed()
-        .map_err(failure)?
-        .uri;
+    let remote = RemoteTarget::received(&answer).map_err(failure)?;
     let branch = BranchNamespace::random()?.branch(0);
-    let ack = format!("ACK {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", caller.contact()?, answer.from_header().map_err(failure)?.value(), answer.to_header().map_err(failure)?.value(), answer.call_id_header().map_err(failure)?.value());
+    let ack = format!("ACK {} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 2 ACK\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", remote.uri, caller.contact()?, answer.from_header().map_err(failure)?.value(), answer.to_header().map_err(failure)?.value(), answer.call_id_header().map_err(failure)?.value());
     caller
         .signal
-        .send_to(ack.as_bytes(), target)
+        .send_to(ack.as_bytes(), remote.address)
         .await
         .map_err(failure)?;
     acknowledge(&callee.signal, &expected_ack).await?;
@@ -163,8 +158,8 @@ async fn retry_transfer(
     number: &str,
 ) -> Result<(SocketAddr, Request, SocketAddr), ControlError> {
     use super::transfer_signals::ReferEvent;
-    let mut signals =
-        TransferSignals::in_dialog(dialog, dialog.uri.clone(), RequestRoute::Direct(target))?;
+    let remote = RemoteTarget::new(dialog.uri.clone()).map_err(failure)?;
+    let mut signals = TransferSignals::in_dialog(dialog, remote, RequestRoute::Direct(target))?;
     super::failed_transfer::send_transfer(desk, target, dialog, number, 3).await?;
     signals.accepted(&desk.signal, target).await?;
     signals.awaiting_answer(&desk.signal, target).await?;
@@ -278,18 +273,8 @@ async fn exercise(
     if matches!(operation, Exercise::Consultation) {
         return Ok(());
     }
-    let remote = initial
-        .answer
-        .contact_header()
-        .map_err(failure)?
-        .typed()
-        .map_err(failure)?
-        .uri;
-    let referred = consultation
-        .answer
-        .contact_header()
-        .map_err(failure)?
-        .typed()
+    let remote = RemoteTarget::received(&initial.answer).map_err(failure)?;
+    let referred = RemoteTarget::received(&consultation.answer)
         .map_err(failure)?
         .uri;
     let local = consultation
@@ -321,10 +306,10 @@ async fn exercise(
             .value(),
     );
     let branch = BranchNamespace::random()?.branch(0);
-    let refer = format!("REFER {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 3 REFER\r\nContact: <sip:phone@{}>\r\nRefer-To: <{referred}?Replaces={replaces}>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", first.contact()?, initial.answer.from_header().map_err(failure)?.value(), initial.answer.to_header().map_err(failure)?.value(), initial.answer.call_id_header().map_err(failure)?.value(), first.contact()?);
+    let refer = format!("REFER {} SIP/2.0\r\nVia: SIP/2.0/UDP {};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 3 REFER\r\nContact: <sip:phone@{}>\r\nRefer-To: <{referred}?Replaces={replaces}>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", remote.uri, first.contact()?, initial.answer.from_header().map_err(failure)?.value(), initial.answer.to_header().map_err(failure)?.value(), initial.answer.call_id_header().map_err(failure)?.value(), first.contact()?);
     first
         .signal
-        .send_to(refer.as_bytes(), target)
+        .send_to(refer.as_bytes(), remote.address)
         .await
         .map_err(failure)?;
     let [source_requests, consultation_requests] = requests;

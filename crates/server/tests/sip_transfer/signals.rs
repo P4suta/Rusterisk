@@ -2,8 +2,9 @@ use super::failure;
 use crate::transfer_transactions::Branch;
 use crate::AckIdentity;
 use crate::BranchNamespace;
+use crate::RemoteTarget;
 use rsipstack::sip::{
-    headers::untyped::ToTypedHeader, HeadersExt, Method, Request, Response, SipMessage, Uri,
+    headers::untyped::ToTypedHeader, HeadersExt, Method, Request, Response, SipMessage,
 };
 use rusterisk_server::ControlError;
 use rusterisk_test_support::Wait;
@@ -77,7 +78,7 @@ pub(super) struct TransferSignals {
     from: String,
     to: String,
     call_id: String,
-    remote: Uri,
+    remote: RemoteTarget,
     requests: RequestRoute,
     event: Option<ReferEvent>,
     response: Option<u16>,
@@ -101,18 +102,13 @@ impl TransferSignals {
     }
 
     pub(super) fn new(answer: &Response, requests: RequestRoute) -> Result<Self, ControlError> {
-        let remote = answer
-            .contact_header()
-            .map_err(failure)?
-            .typed()
-            .map_err(failure)?
-            .uri;
+        let remote = RemoteTarget::received(answer).map_err(failure)?;
         Self::in_dialog(answer, remote, requests)
     }
 
     pub(super) fn in_dialog(
         local: &impl HeadersExt,
-        remote: Uri,
+        remote: RemoteTarget,
         requests: RequestRoute,
     ) -> Result<Self, ControlError> {
         Ok(Self {
@@ -378,9 +374,9 @@ impl TransferSignals {
             branch,
             sent_by: local,
         });
-        let request = format!("BYE {} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 4 BYE\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", self.remote, self.to, self.from, self.call_id);
+        let request = format!("BYE {} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={branch};rport\r\nFrom: {}\r\nTo: {}\r\nCall-ID: {}\r\nCSeq: 4 BYE\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", self.remote.uri, self.to, self.from, self.call_id);
         socket
-            .send_to(request.as_bytes(), target)
+            .send_to(request.as_bytes(), self.remote.address)
             .await
             .map_err(failure)?;
         self.until(socket, target, |state| state.bye_response).await

@@ -1,4 +1,6 @@
-use super::{failure, final_response, late_answer, transfer_peer::Peer, BranchNamespace};
+use super::{
+    failure, final_response, late_answer, transfer_peer::Peer, BranchNamespace, RemoteTarget,
+};
 use rsipstack::sip::{HeadersExt, Method, Request};
 use rusterisk_server::ControlError;
 use std::net::SocketAddr;
@@ -15,10 +17,10 @@ pub(super) async fn send_transfer(
     let to = ack.to_header().map_err(failure)?.value();
     let local = desk.contact()?;
     let branch = BranchNamespace::random()?.branch(0);
-    let remote = &ack.uri;
-    let packet = format!("REFER {remote} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={branch};rport\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {sequence} REFER\r\nContact: <sip:bob@{local}>\r\nRefer-To: <sip:{number}@{target}>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n");
+    let remote = RemoteTarget::new(ack.uri.clone()).map_err(failure)?;
+    let packet = format!("REFER {} SIP/2.0\r\nVia: SIP/2.0/UDP {local};branch={branch};rport\r\nFrom: {from}\r\nTo: {to}\r\nCall-ID: {call_id}\r\nCSeq: {sequence} REFER\r\nContact: <sip:bob@{local}>\r\nRefer-To: <sip:{number}@{target}>\r\nMax-Forwards: 70\r\nContent-Length: 0\r\n\r\n", remote.uri);
     desk.signal
-        .send_to(packet.as_bytes(), target)
+        .send_to(packet.as_bytes(), remote.address)
         .await
         .map_err(failure)?;
     Ok(())

@@ -6,7 +6,7 @@ use rsipstack::sip::{
     services::DigestGenerator,
     Method, Uri,
 };
-use rsipstack::sip::{HeadersExt, SipMessage};
+use rsipstack::sip::{HeadersExt, Request, SipMessage};
 use rusterisk_config::{Codec, Config};
 use rusterisk_media::{AudioFormat, Frame, RtpPacket, RtpSender};
 use rusterisk_server::rtp::SocketPair;
@@ -34,6 +34,9 @@ use wire::{finish_bye, response};
 mod registration;
 #[path = "sip_call/released_addresses.rs"]
 mod released_addresses;
+#[path = "sip_call/remote_target.rs"]
+mod remote_target;
+use remote_target::RemoteTarget;
 #[path = "sip_call/test_line.rs"]
 mod test_line;
 #[path = "sip_call/test_probe.rs"]
@@ -163,8 +166,7 @@ fn drain_received_audio(peer: &SocketPair) -> Result<(), ControlError> {
 
 async fn update_direction(
     signal: &UdpSocket,
-    target: SocketAddr,
-    ack: &str,
+    ack: &mut String,
     audio: SocketAddr,
     sequence: u32,
     version: u64,
@@ -185,16 +187,20 @@ async fn update_direction(
     .map_err(failure)?
     .replace("o=rusterisk 1 1 IN", &format!("o=rusterisk 1 {version} IN"))
     .replace("a=sendrecv", &format!("a={direction}"));
-    let SipMessage::Request(mut template) = SipMessage::try_from(ack).map_err(failure)? else {
+    let SipMessage::Request(mut template) = SipMessage::try_from(ack.as_str()).map_err(failure)?
+    else {
         return Err(ControlError::Invalid("Expected direction acknowledgement"));
     };
+    let target = RemoteTarget::new(template.uri.clone())
+        .map_err(failure)?
+        .address;
     let transactions = BranchNamespace::random()?;
     let call_id = template
         .call_id_header()
         .map_err(failure)?
         .value()
         .to_owned();
-    let mut packet = |transaction| {
+    let packet = |template: &mut Request, transaction| {
         let via = template
             .top_via_header()
             .map_err(failure)?
@@ -204,32 +210,31 @@ async fn update_direction(
         *template.via_header_mut().map_err(failure)? = via.into();
         Ok::<_, ControlError>(template.to_string())
     };
-    let offer = packet(0)?.replace("ACK sip:", "INVITE sip:")
+    let offer = packet(&mut template, 0)?.replace("ACK sip:", "INVITE sip:")
         .replace("CSeq: 2 ACK", &format!("CSeq: {sequence} INVITE"))
         .replace("Content-Length: 0\r\n\r\n", &format!("Contact: <sip:phone@{}>\r\nContent-Type: application/sdp\r\nContent-Length: {}\r\n\r\n{body}", contact, body.len()));
     signal
         .send_to(offer.as_bytes(), target)
         .await
         .map_err(failure)?;
-    assert_eq!(
-        final_response_matching(signal, |reply| {
-            let cseq = reply
-                .cseq_header()
-                .map_err(failure)?
-                .typed()
-                .map_err(failure)?;
-            Ok(cseq.seq == sequence
-                && cseq.method == Method::Invite
-                && reply.call_id_header().map_err(failure)?.value() == call_id)
-        })
-        .await?
-        .status_code
-        .code(),
-        200
-    );
-    let ack = packet(1)?.replace("CSeq: 2 ACK", &format!("CSeq: {sequence} ACK"));
+    let answered = final_response_matching(signal, |reply| {
+        let cseq = reply
+            .cseq_header()
+            .map_err(failure)?
+            .typed()
+            .map_err(failure)?;
+        Ok(cseq.seq == sequence
+            && cseq.method == Method::Invite
+            && reply.call_id_header().map_err(failure)?.value() == call_id)
+    })
+    .await?;
+    assert_eq!(answered.status_code.code(), 200);
+    let remote = RemoteTarget::received(&answered).map_err(failure)?;
+    template.uri = remote.uri;
+    *ack = template.to_string();
+    let reply = packet(&mut template, 1)?.replace("CSeq: 2 ACK", &format!("CSeq: {sequence} ACK"));
     signal
-        .send_to(ack.as_bytes(), target)
+        .send_to(reply.as_bytes(), remote.address)
         .await
         .map_err(failure)?;
     Ok(())

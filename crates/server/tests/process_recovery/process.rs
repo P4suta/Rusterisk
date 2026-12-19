@@ -89,7 +89,9 @@ fn ready_line(
                     .http
                     .ok_or(ControlError::Invalid("Missing HTTP listener"))?
             };
-            if !address.ip().is_loopback() || address.port() == 0 {
+            let expected =
+                address.ip().is_loopback() || (phone_only && address.ip().is_unspecified());
+            if !expected || address.port() == 0 {
                 return Err(ControlError::Adapter("invalid process listener".into()));
             }
             return Ok(Some((address, log.fields.phone)));

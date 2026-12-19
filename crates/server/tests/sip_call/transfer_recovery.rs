@@ -25,7 +25,7 @@ async fn cancelling_a_consultation_restores_fresh_audio_to_the_original_pair(
     check_recovery(Recovery::CancelledConsultation).await
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Recovery {
     Busy,
     Unanswered,
@@ -70,17 +70,9 @@ impl Recovery {
             "102",
             desk,
             "bob",
-            async |dialog| {
-                update_direction(
-                    &desk.signal,
-                    target,
-                    &dialog,
-                    desk.media()?,
-                    1,
-                    2,
-                    "sendonly",
-                )
-                .await?;
+            async |mut dialog| {
+                update_direction(&desk.signal, &mut dialog, desk.media()?, 1, 2, "sendonly")
+                    .await?;
                 match self {
                     Recovery::CancelledConsultation => {
                         let consultation = Peer::bind(ip, ip).await?;
@@ -113,16 +105,7 @@ impl Recovery {
                         )?;
                     }
                 }
-                update_direction(
-                    &desk.signal,
-                    target,
-                    &dialog,
-                    desk.media()?,
-                    3,
-                    3,
-                    "sendrecv",
-                )
-                .await
+                update_direction(&desk.signal, &mut dialog, desk.media()?, 3, 3, "sendrecv").await
             },
         )
         .await?;
